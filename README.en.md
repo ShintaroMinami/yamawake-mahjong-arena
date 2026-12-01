@@ -256,6 +256,8 @@ run in parallel inside Rust.
 ```
 - The hidden tiles (the other hands, the wall left and so on) are given in full or in part as samples (`samples`), or
   generated from a seed. Split walls (`split_wall=True`) work too.
+- With `stop_at="next_draw"` the play-out stops right after the specified seat's next draw instead of at the kyoku's
+  end, and returns the seat's observation (a riichienv `Observation`) and the kyoku's events as the seat saw them.
 - The forms of positions and samples, the return values and other details: [`docs/play_out_spec.md`](docs/play_out_spec.md)
   (Japanese).
 

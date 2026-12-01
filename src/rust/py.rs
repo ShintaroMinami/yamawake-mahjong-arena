@@ -643,9 +643,10 @@ fn playout_seat_options(
 
 /// `yamawake.playout.play_out`: positions as a JSON list, the four seats' in-loop bots as (kind, config); returns
 /// `results[i][a][s]` (a result, or `{"error"}`) as JSON. The (position, sample) pairs run in parallel, each rebuilt
-/// once for all its forced action lists.
+/// once for all its forced action lists. `stop_at`: `None` (the kyoku's end) or `"next_draw"` (the seat's next draw).
 #[pyfunction]
-#[pyo3(signature = (positions, bots, split_wall=false, threads=None, record_events=false, record_samples=false))]
+#[pyo3(signature = (positions, bots, split_wall=false, threads=None, record_events=false, record_samples=false,
+                    stop_at=None))]
 fn playout_play_out(
     py: Python<'_>,
     positions: String,
@@ -654,8 +655,15 @@ fn playout_play_out(
     threads: Option<usize>,
     record_events: bool,
     record_samples: bool,
+    stop_at: Option<String>,
 ) -> PyResult<String> {
     use pyo3::exceptions::PyValueError;
+    let next_draw = match stop_at.as_deref() {
+        None => false,
+        Some("next_draw") => true,
+        Some(s) => return Err(PyValueError::new_err(format!("stop_at is None or 'next_draw', got {s:?}"))),
+    };
+    let opts = crate::playout::Opts { record: record_events, samples: record_samples, next_draw };
     use rayon::prelude::*;
     use serde_json::{Value, json};
     let ps = json_arg(&positions)?;
@@ -680,7 +688,7 @@ fn playout_play_out(
         .allow_threads(|| {
             on_threads(threads, || {
                 jobs.par_iter()
-                    .map(|(i, _, x)| crate::playout::play_out_sample(&ps[*i], x, &bots, split_wall, record_events, record_samples))
+                    .map(|(i, _, x)| crate::playout::play_out_sample(&ps[*i], x, &bots, split_wall, opts))
                     .collect::<Vec<_>>()
             })
         })

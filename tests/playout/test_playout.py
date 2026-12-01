@@ -292,3 +292,112 @@ def test_a_recorded_sample_rebuilds_the_same_play_out(kyoku, split):
                 if e.get("rinshan"):
                     prev = next(y for y in reversed(evs[:i]) if y["type"] != "dora")
                     assert prev["type"] in ("ankan", "kakan", "daiminkan") and prev["actor"] == e["actor"]
+
+
+def _arena_draws(seed, split, seat=0):
+    """One suzume game with `seat` on the observation lane (the same suzume through `SuzumePlayer`): the kyokus of its
+    full log (each with its events' indices in the log) and, per draw of the seat (its log index), the observation
+    the arena gave the seat there and the seat's view of the kyoku through that draw."""
+    import riichienv as rv
+
+    from yamawake import SelfPlayLoop, mjai_action_spec
+    from yamawake.external import SuzumePlayer
+    a = build_agent("suzume")
+    loop = SelfPlayLoop([seed], 2, [[(s, a.lane, dict(a.config)) for s in range(4) if s != seat]], split_wall=split)
+    player, lines, draws = SuzumePlayer("suzume"), [], {}
+    while (batch := loop.collect()) is not None:
+        acts = []
+        for b64 in batch["obs"]:
+            obs = rv.Observation.deserialize_from_base64(b64)
+            for e in map(json.loads, obs.new_events()):
+                lines = [] if e["type"] == "start_kyoku" else lines
+                lines += [e] if e["type"] != "start_game" else []
+            if obs.drawn_tile is not None:
+                log = [json.loads(x) for x in loop.mjai_log(0)]
+                at = max(i for i, e in enumerate(log) if e["type"] == "tsumo" and e["actor"] == seat)
+                draws.setdefault(at, (b64, list(lines)))
+            acts.append(mjai_action_spec(player.act(obs, lines)))
+        loop.apply(acts)
+    ks, cur = [], None
+    for i, e in enumerate(json.loads(x) for x in loop.mjai_log(0)):
+        if e["type"] == "start_kyoku":
+            cur = ([e], [i])
+        elif cur and e["type"] == "end_kyoku":
+            ks.append(cur)
+            cur = None
+        elif cur:
+            cur[0].append(e)
+            cur[1].append(i)
+    return ks, draws
+
+
+def _by_kind(b64):
+    """An observation's JSON without its events, every tile id as its kind (play_out numbers the copies its own way)."""
+    import base64
+    keys = {"hands", "discards", "dora_indicators", "drawn_tile", "last_discard", "last_tedashis", "melds",
+            "_legal_actions", "riichi_sutehais"}
+
+    def norm(x, tile):
+        if isinstance(x, dict):
+            return {k: norm(v, tile or k in keys) for k, v in x.items()}
+        if isinstance(x, list):
+            return [norm(v, tile) for v in x]
+        return {16: "5mr", 52: "5pr", 88: "5sr"}.get(x, x // 4) if tile and type(x) is int else x
+    d = json.loads(base64.b64decode(b64))
+    del d["events"]
+    return norm(d, False)
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["shared", "split"])
+def test_stopped_at_the_next_draw_the_seat_sees_what_the_arena_showed(split):
+    """stop_at="next_draw" (docs/play_out_spec.md section 5): cut at the seat's own moves with the true hidden tiles
+    and the logged move, the play-out stops right after the seat's next draw with the observation the arena gave the
+    seat there (tiles by kind), the seat's view of the kyoku through the draw (also the observation's events), the
+    live wall left and the events after the cut; the other seats are masked in half the cases. A kyoku that ends
+    first gives its end."""
+    import riichienv as rv
+    ks, draws = _arena_draws(3, split)
+    positions, want = [], []
+    for ev, at in ks:
+        for j in range(1, len(ev)):
+            if (lg := _logged(ev, j)) is None or lg[0] != 0:
+                continue
+            nxt = next((i for i in range(j, len(ev)) if ev[i]["type"] == "tsumo" and ev[i]["actor"] == 0), None)
+            for masked in (False, True):
+                p = {"events": ev[:j], "seat": 0, "actions": [lg[1]], "samples": [_future(ev, j, split)]}
+                if masked:
+                    p["events"], p["samples"][0]["hands"] = _masked(ev[:j], 0)
+                positions.append(p)
+                want.append((ev, j, nxt, nxt is not None and at[nxt]))
+    res = play_out(positions, split_wall=split, record_events=True, stop_at="next_draw")
+    for (ev, j, nxt, g), r in zip(want, res):
+        r = r[0][0]
+        assert r["forced"] == 1
+        if nxt is None:
+            assert r["end"] in ("hora", "ryukyoku") and "obs" not in r
+            continue
+        b64, lines = draws[g]
+        assert r["end"] == "next_draw" and _by_kind(r["obs"]) == _by_kind(b64)
+        assert r["seat_events"] == lines
+        assert [json.loads(x) for x in rv.Observation.deserialize_from_base64(r["obs"]).new_events()] == lines
+        assert [{k: v for k, v in e.items() if k != "rinshan"} for e in r["events"]] == ev[j:nxt + 1]
+        assert r["rinshan"] == _rinshan(ev, nxt) == bool(r["events"][-1].get("rinshan"))
+        assert r["live"] == 70 - sum(e["type"] == "tsumo" for e in ev[:nxt + 1])
+    assert sum(r[0][0]["end"] == "next_draw" for r in res) > 100
+
+
+def test_next_draw_without_forced_moves_and_its_errors(kyoku):
+    """With nothing forced the stop is the seat's first draw after the position; stop_at needs the seat."""
+    ev = kyoku
+    j = next(i for i in range(10, len(ev)) if _logged(ev, i) and ev[i]["type"] == "dahai")
+    seat, _ = _logged(ev, j)
+    p = {"events": ev[:j], "seat": seat, "actions": [[]], "samples": [{"seed": s} for s in range(8)]}
+    rs = play_out([p], stop_at="next_draw", record_events=True)[0][0]
+    for r in (r for r in rs if r["end"] == "next_draw"):
+        tsumos = [e for e in r["events"] if e["type"] == "tsumo" and e["actor"] == seat]
+        assert r["forced"] == 0 and len(tsumos) == 1 and r["events"][-1] == tsumos[0] == r["seat_events"][-1]
+    assert any(r["end"] == "next_draw" for r in rs)
+    with pytest.raises(ValueError, match="needs the seat"):
+        play_out([{"events": ev[:j], "samples": [{"seed": 4}]}], stop_at="next_draw")
+    with pytest.raises(ValueError, match="stop_at"):
+        play_out([p], stop_at="kyoku_end")

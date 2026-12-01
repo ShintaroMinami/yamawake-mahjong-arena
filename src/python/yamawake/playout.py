@@ -84,7 +84,7 @@ def seat_options(positions: list[dict], player: str = "suzume", threads: int | N
 
 def play_out(positions: list[dict], players: str | list[str] = "suzume", split_wall: bool = False,
              threads: int | None = None, record_events: bool = False, record_samples: bool = False,
-             on_error: str = "raise") -> list:
+             on_error: str = "raise", stop_at: str | None = None) -> list:
     """Play each position's kyoku out, for every forced action list and every sample.
 
     Args:
@@ -100,19 +100,28 @@ def play_out(positions: list[dict], players: str | list[str] = "suzume", split_w
             (`hands`).
         on_error: `"raise"` (ValueError naming the position, action and sample) or `"record"` (`{"error": why}`
             in that result's place).
+        stop_at: `None` (play to the kyoku's end) or `"next_draw"`: stop right after the seat's next draw once its
+            forced actions are played (a rinshan draw counts; the positions need `seat`).
 
     Returns:
         `results[i][a][s]`: `end`, `delta`, `scores`, `kyotaku`, `honba`, `renchan`, `hora`, `ryukyoku`, `forced`,
-        `n_decisions` (and `events`, `sample`, `hands`).
+        `n_decisions` (and `events`, `sample`, `hands`). Stopped at the seat's draw (`stop_at="next_draw"`), `end` is
+        `"next_draw"` and the result holds `delta`, `scores` and `kyotaku` there, `obs` (the seat's riichienv
+        `Observation` as `serialize_to_base64()`, its events the seat's view of the kyoku from `start_kyoku` through
+        the draw), those events as dicts (`seat_events`, the other seats' deal and draws `"?"`), `live` (the live
+        wall left) and `rinshan` (the draw was a rinshan draw), with `forced` and `n_decisions` (and `events`,
+        `sample`, `hands`). A kyoku that ends first gives its usual result.
     """
     if on_error not in ("raise", "record"):
         raise ValueError(f"on_error is 'raise' or 'record', got {on_error!r}")
+    if stop_at not in (None, "next_draw"):
+        raise ValueError(f"stop_at is None or 'next_draw', got {stop_at!r}")
     specs = [players] * 4 if isinstance(players, str) else list(players)
     if len(specs) != 4:
         raise ValueError("players is one spec or four")
     bots = [_bot(s) for s in specs]
     out: list[Any] = json.loads(playout_play_out(json.dumps([_position(p) for p in positions]), bots,
-                                                 split_wall, threads, record_events, record_samples))
+                                                 split_wall, threads, record_events, record_samples, stop_at))
     if on_error == "raise":
         for i, per_action in enumerate(out):
             for a, per_sample in enumerate(per_action):
