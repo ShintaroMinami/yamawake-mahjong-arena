@@ -631,7 +631,8 @@ fn observation_legal(py: Python<'_>, obs: Vec<String>) -> PyResult<String> {
 }
 
 /// `yamawake.playout.replay_decisions`: kyokus as a JSON list of event lists, the decisions to keep; per kyoku
-/// `playout::replay_kyoku`'s result or `{"error"}`, as JSON, the kyokus in parallel.
+/// `playout::replay_kyoku`'s result (with `error` and the decisions before it for a kyoku that fails), as JSON, the
+/// kyokus in parallel.
 #[pyfunction]
 #[pyo3(signature = (kyokus, kinds=None, min_live=None, max_live=None, threads=None))]
 fn playout_replay(
@@ -656,9 +657,10 @@ fn playout_replay(
             on_threads(threads, || {
                 ks.par_iter()
                     .map(|k| {
-                        let evs = k.as_array().ok_or_else(|| "a kyoku is not a list of events".to_string());
-                        evs.and_then(|e| crate::playout::replay_kyoku(e, &filter))
-                            .unwrap_or_else(|e| serde_json::json!({"error": e}))
+                        match k.as_array() {
+                            Some(e) => crate::playout::replay_kyoku(e, &filter),
+                            None => serde_json::json!({"error": "a kyoku is not a list of events"}),
+                        }
                     })
                     .collect::<Vec<_>>()
             })

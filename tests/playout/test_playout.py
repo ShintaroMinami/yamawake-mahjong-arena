@@ -455,6 +455,67 @@ def test_a_replayed_kyoku_shows_each_decision_as_the_arena_did(arena_seat, tmp_p
         assert part == res[0]["decisions"][:len(part)] and len(part) < len(res[0]["decisions"])
 
 
+def test_a_replayed_decision_s_step_is_the_engine_s(tmp_path):
+    """`step`: with every seat on the observation lane each collect / apply of the arena is one engine step, so the
+    ticks since a kyoku's start number its decisions; the replay's (kyoku, step, seat) are those of the arena's
+    decisions (but the discard after a riichi declaration), each showing what the arena showed."""
+    import riichienv as rv
+
+    from yamawake import SelfPlayLoop, mjai_action_spec
+    from yamawake.external import SuzumePlayer
+    loop = SelfPlayLoop([5], 2, None)
+    players, lines, asked = [SuzumePlayer("suzume") for _ in range(4)], [[] for _ in range(4)], {}
+    k_no = tick = 0
+    while (batch := loop.collect()) is not None:
+        log = [json.loads(x) for x in loop.mjai_log(0)]
+        if (k := sum(e["type"] == "start_kyoku" for e in log)) != k_no:
+            k_no, tick = k, 0
+        last = next(e for e in reversed(log) if e["type"] != "dora")
+        acts = []
+        for s, b64 in zip(batch["seats"], batch["obs"]):
+            obs = rv.Observation.deserialize_from_base64(b64)
+            for e in map(json.loads, obs.new_events()):
+                lines[s] = [] if e["type"] == "start_kyoku" else lines[s]
+                lines[s] += [e] if e["type"] != "start_game" else []
+            if last != {"type": "reach", "actor": s}:
+                asked[k_no - 1, tick, s] = (b64, list(lines[s]))
+            acts.append(mjai_action_spec(players[s].act(obs, lines[s])))
+        loop.apply(acts)
+        tick += 1
+    ks, cur = [], None
+    for e in (json.loads(x) for x in loop.mjai_log(0)):
+        cur = [e] if e["type"] == "start_kyoku" else cur
+        if cur and e["type"] == "end_kyoku":
+            ks.append(cur)
+            cur = None
+        elif cur and e["type"] != "start_kyoku":
+            cur.append(e)
+    got = {(k, d["step"], d["seat"]): d for k, r in enumerate(replay_decisions(ks)) for d in r["decisions"]}
+    assert set(got) == set(asked)
+    for key, d in got.items():
+        assert _by_kind(d["obs"]) == _by_kind(asked[key][0]) and d["seat_events"] == asked[key][1]
+
+
+def test_a_kyoku_that_fails_to_replay_gives_its_decisions_before_the_failure(arena_seat):
+    """on_error: a discard of a tile the hand does not hold fails the replay; `"partial"` gives the decisions before
+    it (those of the intact kyoku) and the error, `"record"` the error alone, `"raise"` a ValueError."""
+    _, ks, _, _ = arena_seat
+    ev = max((ev for ev, _ in ks), key=len)
+    full = replay_decisions([ev])[0]["decisions"]
+    bad = next(i for i in range(len(ev) // 2, len(ev)) if ev[i]["type"] == "dahai" and ev[i - 1]["type"] != "reach")
+    held = _hands(ev[:bad])[ev[bad]["actor"]]
+    broken = [dict(e) for e in ev]
+    broken[bad]["pai"] = next(t for t in ("E", "S", "W", "N", "P", "F", "C", "1m", "9m", "1p", "9p", "1s", "9s")
+                              if t not in held)
+    part = replay_decisions([broken], on_error="partial")[0]
+    assert "not in the hand" in part["error"] and part["decisions"]
+    norm = lambda d: {k: _by_kind(v) if k == "obs" else v for k, v in d.items()}  # noqa: E731
+    assert [norm(d) for d in part["decisions"]] == [norm(d) for d in full if d["event"] < bad]
+    assert replay_decisions([broken], on_error="record") == [{"error": part["error"]}]
+    with pytest.raises(ValueError, match="kyoku 0: .*not in the hand"):
+        replay_decisions([broken])
+
+
 def test_the_last_kyoku_ends_the_game_with_its_final_scores(arena_seat):
     """game_end / final_scores (the engine's step to the next kyoku): only the game's last kyoku ends it, with the
     game's final scores."""

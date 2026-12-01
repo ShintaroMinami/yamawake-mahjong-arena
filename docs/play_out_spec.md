@@ -45,7 +45,7 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
 | `seat_options(positions, player="suzume", threads=None)` | 局面ごとに、合法な手の一覧、ボットが選ぶ手、suzume では手ごとの点数 | 1、2（実装済み。点数は 0.16.0 から） |
 | `play_out(positions, players="suzume", split_wall=False, threads=None, record_events=False, record_samples=False, on_error="raise", stop_at=None)` | 局面 × 指定の手 × サンプルの組ごとの局末の結果。`stop_at` では、指定の席の次のツモ・次の判断の局面（観測、イベント列、合法手） | 1（実装済み。`stop_at="next_draw"` は 0.19.1、`"next_decision"`・`legal`・`game_end` は 0.19.2 から） |
 | `obs_legal_actions(obs)` | 観測（riichienv の `Observation`）だけから、その席の合法手（mjai の形） | 0.19.2 から |
-| `replay_decisions(kyokus, kinds=None, min_live=None, max_live=None, threads=None, on_error="raise")` | 牌譜の局を打ち直し、判断ごとに、その席の観測・イベント列・合法手・牌譜の手 | 0.19.2 から |
+| `replay_decisions(kyokus, kinds=None, min_live=None, max_live=None, threads=None, on_error="raise")` | 牌譜の局を打ち直し、判断ごとに、その席の観測・イベント列・合法手・牌譜の手 | 0.19.2 から（`step`・`on_error="partial"` は 0.19.3 から） |
 | `SelfPlayLoop.from_positions(...)` | 局の途中から始める対局ループ（一部の席を Python のプレイヤーが打つ） | 3 |
 
 - どれも `yamawake` から import します。
@@ -292,6 +292,7 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
 | `seat` | 判断する席 |
 | `kind` | `"draw"`（その席のツモの後の手番。嶺上牌のツモを含む）、`"call"`（チー・ポンの後の打牌）、`"react"`（他家の打牌・加槓・暗槓への反応。応答を聞かれた席ごとに 1 つ） |
 | `event` | `"draw"`・`"call"` では牌譜の手の、`"react"` では反応した打牌・カンの、局のイベントの中の番号 |
+| `step` | その判断の前に、局の初めから進めたエンジンの step の数（0.19.3 から）。riichienv の `env.step` と同じ数え方で、自分の手は 1 回、立直は宣言と宣言牌の打牌で 2 回、1 つの打牌・カンへの応答はまとめて 1 回。局の最初の判断は 0。同じ打牌への応答を聞かれた席は、同じ `step` |
 | `obs`・`seat_events`・`legal`・`live` | `play_out` の止めた結果と同じ（その判断の前の、その席から見た局面） |
 | `move` | 牌譜で打たれた手。`legal` の要素そのもの（立直は宣言牌まで含めた 1 手、反応しなかったときは `{"type": "none"}`、和了は `{"type": "hora"}`、九種九牌は `{"type": "ryukyoku"}`） |
 | `move_index` | `move` の `legal` での位置 |
@@ -300,6 +301,9 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
 - 局の最後の判断（ツモ和了、九種九牌、ロンや河底の見送り）も返します。三家和では、聞かれた席はすべて `hora` です。
 - 局の終わりの前で切れたイベントも受け付けます。その時点で待っている判断（牌譜の手がまだない）は返しません。
 - 牌譜の手が、打ち直したエンジンで合法でなければ、エラーにします。
+- `on_error`：`"raise"`（局の番号と理由を入れた `ValueError`）、`"record"`（その局の場所に `{"error": 理由}`）、`"partial"`（0.19.3 から。その局の結果に、失敗の前までの判断と `error` を入れる）。
+  - 牌譜の手を順に並べられない（手にない牌を切るなど）ときは、並べられる最も長い手前までを、局の途中で切れたものとして打ち直します。この場合、`wall` と観測の牌の番号は、失敗のない局のものと違うことがあります（牌の種類は同じ）。
+  - 立直の宣言牌の打牌で失敗したときは、その立直の判断も返しません（宣言牌が分からないため）。
 - `obs` の JSON はそれぞれ局の初めからのイベントを持つので、絞り込まずに全判断を返すと大きくなります（1 局あたり数百 KB）。
 
 ## 6. 並列と速さ
@@ -355,6 +359,7 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
 | **次のツモで止める**（2026-12-01）：suzume の対局（1 席だけ観測の経路で、同じ suzume が打つ）を、その席の手番の判断で切り、本当の隠れた牌と実際に打った手で `stop_at="next_draw"` のプレイアウトをする。他家を伏せた場合も含む | 普通の牌山・分割牌山 × 12 対局で、次のツモまで届いた 4,834 局面のすべてで、`obs` が arena がその席に渡した観測と一致（`events` 以外の全欄。牌は種類で比べる）。`seat_events` と `obs` の `events` は、その席が受け取った局の牌譜とツモまで一致。`live` と、局面の後の `events` も一致。届かなかった 492 局面は、実際にも次のツモの前に局が終わっていた |
 | **次の判断で止める・合法手**（2026-12-01）：上と同じ作りの対局（普通の牌山・分割牌山 × 6 対局）で、`"next_decision"` を、強制なし・牌譜のチー・ポン・宣言だけの立直で試す。合わせて、止めた結果の `legal` を確かめる | 局面での判断 2,790、鳴いた後の打牌 56、立直の宣言の直後 50、次のツモ 2,550 のすべてで、`obs`・`seat_events`・`live` が arena の観測と一致。`legal` は、エンジンの状態を複製して立直を宣言する `legal_actions` とも、arena の観測から作った `obs_legal_actions` とも一致 |
 | **牌譜の打ち直し**（2026-12-01）：上と同じ作りの対局（普通の牌山・分割牌山 × 12 対局）の全局を `replay_decisions` で打ち直す。rulebot・suzume 各 4 人の 50 対局（2,128 局）も、全席の判断で打ち直す | 観測の経路の席の判断 13,122 件が、arena がその席に聞いた判断と同じ集合（立直の宣言の直後の打牌を除く）。`obs`（牌は種類で比べる）・`seat_events`・`legal` も一致。records 形式（`Records.kyoku_events`）から渡しても同じ結果。50 対局の 127,180 件（暗槓 132、加槓 76、九種九牌 12、ロン 1,024、チー 1,256、ポン 2,080 を含む）がエラーなし |
+| **打ち直しの `step` と `on_error="partial"`**（2026-12-01）：4 席とも観測の経路で suzume が打つ対局（普通の牌山・分割牌山 × 6 対局）。arena の 1 回の collect / apply がエンジンの 1 step なので、局の初めからの回数で判断に番号を付ける。各局の後半の手出しの打牌を手にない牌に書き換えて、`"partial"` も試す | 打ち直しの判断（ツモの後 5,380、反応 1,390、鳴いた後の打牌 121）の（局、`step`、席）が、arena が聞いた判断（立直の宣言の直後 107 件を除く）と同じ集合で、`obs`・`seat_events` も一致。書き換えた 107 局のうち 105 局が失敗し、失敗の前までの判断が、書き換える前の局の打ち直しと一致（残る 2 局は、書き換えても矛盾なく打ち直せた） |
 | **半荘の終わり**（2026-12-01）：rulebot・suzume 各 4 人 × 普通の牌山・分割牌山 × 20 対局（672 局）の各局を、本当の隠れた牌と牌譜の手でプレイアウトする | `game_end` は、すべての対局で最後の局だけ。`final_scores` は対局の最終点と一致（供託の残りがトップに加わった 6 局を含む） |
 | **`seat_options` の点数**（2026-11-22）：arena の対局を、打牌・立直・鳴き・槓のあらゆる判断で切った 8,733 局面、suzume・`aggression=0.6`・`aggression=-0.7`・`suzume-rla225`・`call_shift=0.3:riichi_shift=0.2` | `basis` が `"model"` の判断（8,134〜8,251 局面）で、点数の最大はすべて `choice`。MLP の判断では合法な手すべてに点数がある。`"riichi_group"` は `aggression` のときだけ（92・113 局面）。arena の対局と `play_out` の結果は、点数を返すようにする前と完全に一致 |
 
@@ -414,4 +419,13 @@ tide の区間 1（ライブの残り 4〜7 枚）の解析 Q は、自分の打
 | 牌譜を打ち直し、判断ごとに（席、判断の種類、観測、席のイベント列、合法手、牌譜の手、live）を返す。ライブの残りと判断の種類で絞り込める。136 枚の牌山も返す | `replay_decisions`。`kinds`・`min_live`・`max_live`、`wall` |
 | `fork_results`・`play_out` に半荘の終わりと供託込みの最終点を足す（tide は連荘・本場・供託を計算し直し、流し満貫の連荘がエンジンとずれていた） | `game_end`・`final_scores` |
 | 余裕があれば：配列で計算する `rank_of` / `final_pt`、判断ごとのフック付きの公開の tick 関数、`MatchResult` の項目の追加 | 未定 |
+
+### 打ち直しの入口への追加（2026-12-01）
+
+tide は、局を進める処理（牌譜の打ち直し、局の打ち切り、合法手）をすべて yamawake に寄せ、PyPI の riichienv は `Observation` と `Action` の型としてだけ使う方針にしました（tide の `devel/reports/yamawake_engine_unification_plan.md`）。そのための依頼です。
+
+| 依頼 | 反映（0.19.3） |
+|---|---|
+| 判断ごとに、局の初めからのエンジンの step の数を付ける（tide の凍結データは (kyoku, step, seat) を鍵にしている） | `step` |
+| 打ち直せなかった局でも、失敗した手より前の判断と失敗の理由を返す（tide の BC は途中までの判断を使う） | `on_error="partial"` |
 

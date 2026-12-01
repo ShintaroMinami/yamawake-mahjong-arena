@@ -167,28 +167,32 @@ def replay_decisions(kyokus: list[list], kinds: list[str] | None = None, min_liv
         min_live: Keep the decisions with at least this many live tiles left (`live`).
         max_live: Keep the decisions with at most this many live tiles left.
         threads: Threads to use (`None`: every core).
-        on_error: `"raise"` (ValueError naming the kyoku) or `"record"` (`{"error": why}` in its place).
+        on_error: `"raise"` (ValueError naming the kyoku), `"record"` (`{"error": why}` in its place) or
+            `"partial"` (its result with the decisions before the failure, and `error`).
 
     Returns:
         Per kyoku `{"wall", "decisions"}`: `wall` the kyoku's 136 tile ids in the order the engine deals them (the
         tiles the log never shows from a seeded shuffle; the observations' tile ids are these), `decisions` in order,
         each with `seat`, `kind`, `event` (the index in the kyoku's events of the logged move of the seat's own turn,
-        or of the discard or kan a response answers), `obs` (the seat's riichienv `Observation` as `serialize_to_base64()`, its events the seat's view of
+        or of the discard or kan a response answers), `step` (the engine steps of the kyoku before the decision, as
+        riichienv's `env.step` counts them: one per move, two for a riichi with its discard, one for all the responses
+        to a discard or kan), `obs` (the seat's riichienv `Observation` as `serialize_to_base64()`, its events the seat's view of
         the kyoku from `start_kyoku`), `seat_events` (those events as dicts), `legal` (`legal_actions`'s forms),
         `move` (the logged move, as its entry of `legal`; a riichi with its discard, a pass `none`), `move_index`
         and `live`. The discard after a riichi declaration is part of the reach move, not a decision.
     """
-    if on_error not in ("raise", "record"):
-        raise ValueError(f"on_error is 'raise' or 'record', got {on_error!r}")
+    if on_error not in ("raise", "record", "partial"):
+        raise ValueError(f"on_error is 'raise', 'record' or 'partial', got {on_error!r}")
     ks = [[json.loads(e) if isinstance(e, str) else e for e in k] for k in kyokus]
     out: list[Any] = json.loads(playout_replay(json.dumps(ks), kinds, min_live, max_live, threads))
     for i, k in enumerate(out):
-        if "error" in k:
-            if on_error == "raise":
-                raise ValueError(f"kyoku {i}: {k['error']}")
+        if "error" in k and on_error == "raise":
+            raise ValueError(f"kyoku {i}: {k['error']}")
+        if "error" in k and on_error == "record":
+            out[i] = {"error": k["error"]}
             continue
-        views = k.pop("views")
-        for d in k["decisions"]:
+        views = k.pop("views", [None] * 4)
+        for d in k.get("decisions", []):
             d["seat_events"] = views[d["seat"]][:d.pop("n_events")]
     return out
 
