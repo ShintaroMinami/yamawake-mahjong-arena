@@ -680,6 +680,10 @@ def test_score_wins_are_the_engine_s(games):
             assert (w["fu"], w["yaku"]) == (hora["fu"], [y for y in hora["yaku"] if y != 33])
             if 33 not in hora["yaku"]:
                 assert (w["han"], -w["ron"]) == (hora["han"], hora["deltas"][hora["target"]])
+            # live=0: the same ron as houtei (6), but on a kakan (chankan, 3).
+            h = score_wins(d["obs"], d["seat_events"], [ks[k][d["event"]]["pai"]], live=0)[0]
+            if not w["yakuman"] and 3 not in w["yaku"]:
+                assert sorted(set(w["yaku"]) | {6}) == h["yaku"] and h["han"] == w["han"] + (6 not in w["yaku"])
             n_ron += 1
     names = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + list("ESWNPFC")
     draws = [(k, q) for k, r in enumerate(rs) for q in r["decisions"] if q["kind"] == "predraw"]
@@ -696,6 +700,11 @@ def test_score_wins_are_the_engine_s(games):
             if e:
                 assert {x: w[0][x] for x in ("han", "fu", "yaku", "yakuman", "ura_indicators")} == \
                     {x: e[x] for x in ("han", "fu", "yaku", "yakuman", "ura_indicators")}
+                oya = json.loads(base64.b64decode(o["obs"]))["oya"] == q["seat"]
+                assert (w[0]["tsumo_oya"] == 0) == oya and w[0]["ron"] == 0   # a dealer's tsumo: no dealer's share
+                h = score_wins(o["obs"], json.loads(base64.b64decode(o["obs"]))["events"], [o["pai"]], True, live=0)[0]
+                if not w[0]["yakuman"]:   # live=0: haitei (5), but on a rinshan draw (4)
+                    assert (5 in h["yaku"]) == (4 not in h["yaku"])
                 n_tsumo += 1
     assert n_ron and n_tsumo
     k, q = draws[0]
@@ -707,6 +716,8 @@ def test_score_wins_are_the_engine_s(games):
         score_wins(after, q["seat_events"] + [ks[k][q["event"]]], [other], tsumo=True)
     with pytest.raises(ValueError, match="bad mjai tile"):
         score_wins(q["obs"], q["seat_events"], ["0m"])
+    with pytest.raises(ValueError, match="live must be"):
+        score_wins(q["obs"], q["seat_events"], ["1m"], live=71)
 
 
 def test_hand_waits_leave_out_a_tile_held_four_times(games):

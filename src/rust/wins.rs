@@ -157,7 +157,8 @@ pub fn score_wins(obs: &Observation, kyoku_events: &[Value], tiles: &[&str], tsu
                 yaku,
                 yakuman: res.yakuman,
                 ron: if tsumo { 0 } else { res.ron_agari },
-                tsumo_oya: if tsumo { res.tsumo_agari_oya } else { 0 },
+                // `calculate_score` adds the honba to the dealer's share of a dealer's tsumo too, which nobody pays.
+                tsumo_oya: if tsumo && !oya { res.tsumo_agari_oya } else { 0 },
                 tsumo_ko: if tsumo { res.tsumo_agari_ko } else { 0 },
                 ura_indicators: if riichi { obs.dora_indicators.len() } else { 0 },
             }))

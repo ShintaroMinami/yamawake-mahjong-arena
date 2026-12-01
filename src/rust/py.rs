@@ -752,9 +752,10 @@ fn tsumo_json(t: &crate::external::TsumoWin) -> serde_json::Value {
                        "ura_indicators": t.ura_indicators})
 }
 
-/// `yamawake.wins.score_wins`: per item `{"obs": base64, "events": the seat's view, "tiles", "tsumo"}` (a JSON
-/// list), its wins (`external::score_wins`, per tile a dict or null) or `{"error"}`, as JSON, the items in parallel.
-/// The observation's `drawable_count` and `last_discarder` come from the events (`external::observation_from_base64`).
+/// `yamawake.wins.score_wins`: per item `{"obs": base64, "events": the seat's view, "tiles", "tsumo", "live"}` (a
+/// JSON list), its wins (`external::score_wins`, per tile a dict or null) or `{"error"}`, as JSON, the items in
+/// parallel. The observation's `drawable_count` and `last_discarder` come from the events
+/// (`external::observation_from_base64`), `drawable_count` from `live` when it is given.
 #[pyfunction]
 #[pyo3(signature = (items, threads=None))]
 fn wins_score(py: Python<'_>, items: String, threads: Option<usize>) -> PyResult<String> {
@@ -765,7 +766,10 @@ fn wins_score(py: Python<'_>, items: String, threads: Option<usize>) -> PyResult
     let its = its.as_array().ok_or_else(|| PyValueError::new_err("items must be a list"))?;
     let one = |it: &serde_json::Value| -> Result<serde_json::Value, String> {
         let events = it["events"].as_array().ok_or("events must be a list")?;
-        let obs = crate::external::observation_from_base64(it["obs"].as_str().ok_or("obs must be base64")?, events)?;
+        let mut obs = crate::external::observation_from_base64(it["obs"].as_str().ok_or("obs must be base64")?, events)?;
+        if let Some(l) = it.get("live").filter(|l| !l.is_null()) {
+            obs.drawable_count = l.as_u64().filter(|&l| l <= 70).ok_or("live must be 0..70")? as u8;
+        }
         let tiles: Vec<&str> = it["tiles"].as_array().ok_or("tiles must be a list")?.iter()
             .map(|t| t.as_str().ok_or("a tile must be a string")).collect::<Result<_, _>>()?;
         let wins = crate::external::score_wins(&obs, events, &tiles, it["tsumo"].as_bool().unwrap_or(false))?;

@@ -30,7 +30,7 @@ def _events(events: list) -> list[dict]:
 
 
 def score_wins(obs: Any, events: list, tiles: list, tsumo: bool | list[bool] = False,
-               threads: int | None = None) -> list:
+               threads: int | None = None, live: int | list[int | None] | None = None) -> list:
     """Score the seat's own wins as the engine scores them (Tenhou's rule), without ura dora.
 
     Args:
@@ -42,6 +42,9 @@ def score_wins(obs: Any, events: list, tiles: list, tsumo: bool | list[bool] = F
         tiles: With `tsumo`, the drawn tile (mjai kind); else the tiles to ron on (`"5mr"` for a red five).
         tsumo: A tsumo on the drawn tile (the hand holding it, 14 tiles with melds as 3) or rons (13 tiles).
         threads: Threads for a list of observations (`None`: every core).
+        live: The live wall left to score with instead of the events' count (one value, or one per observation):
+            0 makes a tsumo haitei (but on a rinshan draw) and a ron houtei (but a chankan), for a position supposed
+            (this discard the last one, the next draw the last tile).
 
     Returns:
         Per tile a dict, or None when it does not complete the hand with a yaku: `han`, `fu`, `yaku` (riichienv's
@@ -57,8 +60,9 @@ def score_wins(obs: Any, events: list, tiles: list, tsumo: bool | list[bool] = F
     many = isinstance(obs, list)
     obs_l, ev_l, ti_l = (obs, events, tiles) if many else ([obs], [events], [tiles])
     ts_l = tsumo if isinstance(tsumo, list) else [tsumo] * len(obs_l)
-    items = [{"obs": _b64(o), "events": _events(e), "tiles": list(t), "tsumo": bool(z)}
-             for o, e, t, z in zip(obs_l, ev_l, ti_l, ts_l, strict=True)]
+    lv_l = live if isinstance(live, list) else [live] * len(obs_l)
+    items = [{"obs": _b64(o), "events": _events(e), "tiles": list(t), "tsumo": bool(z), "live": v}
+             for o, e, t, z, v in zip(obs_l, ev_l, ti_l, ts_l, lv_l, strict=True)]
     out = json.loads(wins_score(json.dumps(items), threads))
     for i, r in enumerate(out):
         if isinstance(r, dict):

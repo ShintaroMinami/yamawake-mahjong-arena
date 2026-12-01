@@ -393,7 +393,8 @@ fn after_draw(k: &Logged, event: usize, tiles: &[&str]) -> Result<Vec<AfterDraw>
 /// sticks and the live wall left (`drawable_count`, for haitei / houtei) from `obs`; double riichi, ippatsu, rinshan,
 /// chankan and the first turn (tenhou / chiihou) from `kyoku_events`, the seat's view of the kyoku from its
 /// `start_kyoku` (an observation does not carry them; full-information events serve as well). The honba go to the
-/// seat (as to the first of several ron winners); furiten is not checked and pao not applied.
+/// seat (as to the first of several ron winners); furiten is not checked and pao not applied. For a supposed last
+/// tile (this discard houtei, the next draw haitei), score a copy of `obs` with `drawable_count` 0.
 ///
 /// # Errors
 /// A hand of the wrong size for the win (13 tiles for a ron, 14 for a tsumo, melds counted as 3), a tile that is not

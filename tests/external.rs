@@ -462,6 +462,7 @@ fn score_wins_is_the_engines_win() {
                         assert_eq!((w.han, &pay), (e.han, &delta), "{at}");
                     }
                     assert_eq!(w.ura_indicators, if st.players[s].riichi_declared { st.wall.dora_indicators.len() } else { 0 });
+                    assert!(w.tsumo_oya == 0 || (tsumo && p != st.oya), "{at}: a dealer's tsumo has no dealer's share");
                     if tsumo { tsumos += 1 } else { rons += 1 }
                 }
                 acts.insert(p, bot.choose(&obs, &events).unwrap().action);
