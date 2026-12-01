@@ -1,10 +1,10 @@
 //! The Rust entry (`yamawake::external`), used as another crate uses it: it gives the Python player's recorded
 //! answers (`tests/external/choose_cases.json`, from `choose_cases.py`), its riichi tile is the discard a seat plays
-//! after the declaration, and one bot serves many threads.
+//! after the declaration, `legal_moves` lists a decision's moves, and one bot serves many threads.
 
 use std::collections::HashMap;
 
-use yamawake::external::{Choice, Suzume, SuzumeSeat, observation_from_base64};
+use yamawake::external::{Choice, Suzume, SuzumeSeat, legal_moves, observation_from_base64};
 use yamawake::riichienv_core::action::{Action, ActionType, Phase};
 use yamawake::riichienv_core::rule::GameRule;
 use yamawake::riichienv_core::state::GameState;
@@ -95,6 +95,7 @@ fn the_rust_entry_gives_the_python_players_answers() {
         assert_eq!(act_of(&bot.decide(&obs, events).unwrap()), case["act"], "case {i}: decide");
         assert_eq!(json!(c.riichi_tile), case["riichi_tile"], "case {i}: the riichi tile");
         assert_eq!(SuzumeSeat::new(bot).choose(&obs, events).unwrap(), c, "case {i}: a new seat");
+        assert_eq!(legal_moves(&obs), c.legal, "case {i}: the legal moves without a decision");
     }
 }
 

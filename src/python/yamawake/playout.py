@@ -17,10 +17,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from yamawake._core import playout_legal, playout_play_out, playout_seat_options
+from yamawake._core import observation_legal, playout_legal, playout_play_out, playout_replay, playout_seat_options
 from yamawake.agents import IN_LOOP_LANES, build_agent
 
-__all__ = ["legal_actions", "play_out", "seat_options"]
+__all__ = ["legal_actions", "obs_legal_actions", "play_out", "replay_decisions", "seat_options"]
 
 
 def _bot(spec: str) -> tuple[str, dict]:
@@ -53,6 +53,25 @@ def legal_actions(position: dict) -> list[dict]:
         ValueError: The position does not rebuild, or the seat does not decide there.
     """
     return json.loads(playout_legal(json.dumps(_position(position))))
+
+
+def obs_legal_actions(obs: Any) -> list:
+    """The legal actions of a seat's observation in mjai form, as `legal_actions` gives them for a position.
+
+    Args:
+        obs: A riichienv `Observation` or its `serialize_to_base64()`, or a list of them.
+
+    Returns:
+        Every legal action (`legal_actions`'s forms: a `reach` per declaring discard, those discards the ones after
+        which the hand is tenpai); a list of such lists for a list. Empty when the seat does not decide.
+
+    Raises:
+        ValueError: A string that is not an observation.
+    """
+    many = isinstance(obs, list)
+    b64 = [o if isinstance(o, str) else o.serialize_to_base64() for o in (obs if many else [obs])]
+    out = json.loads(observation_legal(b64))
+    return out if many else out[0]
 
 
 def seat_options(positions: list[dict], player: str = "suzume", threads: int | None = None) -> list[dict]:
@@ -100,22 +119,26 @@ def play_out(positions: list[dict], players: str | list[str] = "suzume", split_w
             (`hands`).
         on_error: `"raise"` (ValueError naming the position, action and sample) or `"record"` (`{"error": why}`
             in that result's place).
-        stop_at: `None` (play to the kyoku's end) or `"next_draw"`: stop right after the seat's next draw once its
-            forced actions are played (a rinshan draw counts; the positions need `seat`).
+        stop_at: `None` (play to the kyoku's end), `"next_draw"` (stop right after the seat's next draw once its
+            forced actions are played; a rinshan draw counts) or `"next_decision"` (stop at the seat's next decision
+            once its forced actions are played: the one at the position when nothing is forced, the discard after a
+            call, or after a riichi declaration forced as `{"type": "reach"}` without its tile). The positions need
+            `seat`.
 
     Returns:
         `results[i][a][s]`: `end`, `delta`, `scores`, `kyotaku`, `honba`, `renchan`, `hora`, `ryukyoku`, `forced`,
-        `n_decisions` (and `events`, `sample`, `hands`). Stopped at the seat's draw (`stop_at="next_draw"`), `end` is
-        `"next_draw"` and the result holds `delta`, `scores` and `kyotaku` there, `obs` (the seat's riichienv
-        `Observation` as `serialize_to_base64()`, its events the seat's view of the kyoku from `start_kyoku` through
-        the draw), those events as dicts (`seat_events`, the other seats' deal and draws `"?"`), `live` (the live
-        wall left) and `rinshan` (the draw was a rinshan draw), with `forced` and `n_decisions` (and `events`,
-        `sample`, `hands`). A kyoku that ends first gives its usual result.
+        `n_decisions` (and `events`, `sample`, `hands`). Stopped at the seat (`stop_at`), `end` is the stop's name
+        and the result holds `delta`, `scores` and `kyotaku` there, `obs` (the seat's riichienv `Observation` as
+        `serialize_to_base64()`, its events the seat's view of the kyoku from `start_kyoku` on), those events as
+        dicts (`seat_events`, the other seats' deal and draws `"?"`), `legal` (the seat's legal actions in
+        `legal_actions`'s forms), `live` (the live wall left) and, for `"next_draw"`, `rinshan` (the draw was a
+        rinshan draw), with `forced` and `n_decisions` (and `events`, `sample`, `hands`). A kyoku that ends first
+        gives its usual result.
     """
     if on_error not in ("raise", "record"):
         raise ValueError(f"on_error is 'raise' or 'record', got {on_error!r}")
-    if stop_at not in (None, "next_draw"):
-        raise ValueError(f"stop_at is None or 'next_draw', got {stop_at!r}")
+    if stop_at not in (None, "next_draw", "next_decision"):
+        raise ValueError(f"stop_at is None, 'next_draw' or 'next_decision', got {stop_at!r}")
     specs = [players] * 4 if isinstance(players, str) else list(players)
     if len(specs) != 4:
         raise ValueError("players is one spec or four")
@@ -129,3 +152,43 @@ def play_out(positions: list[dict], players: str | list[str] = "suzume", split_w
                     if "error" in r:
                         raise ValueError(f"position {i}, action {a}, sample {s}: {r['error']}")
     return out
+
+
+def replay_decisions(kyokus: list[list], kinds: list[str] | None = None, min_live: int | None = None,
+                     max_live: int | None = None, threads: int | None = None, on_error: str = "raise") -> list:
+    """Replay logged kyokus on the engine and return each decision as its seat saw it.
+
+    Args:
+        kyokus: Per kyoku its full-information mjai events (dicts or JSON lines) from `start_kyoku` to its end, as
+            `Records.kyoku_events(k)` gives them (`end_kyoku` and anything after it are ignored).
+        kinds: The decisions to keep by kind (`None`: all): `"draw"` (the seat's own turn after a draw, a rinshan
+            draw included), `"call"` (the discard after its chi / pon), `"react"` (a response to another seat's
+            discard or kan, every seat asked).
+        min_live: Keep the decisions with at least this many live tiles left (`live`).
+        max_live: Keep the decisions with at most this many live tiles left.
+        threads: Threads to use (`None`: every core).
+        on_error: `"raise"` (ValueError naming the kyoku) or `"record"` (`{"error": why}` in its place).
+
+    Returns:
+        Per kyoku `{"wall", "decisions"}`: `wall` the kyoku's 136 tile ids in the order the engine deals them (the
+        tiles the log never shows from a seeded shuffle; the observations' tile ids are these), `decisions` in order,
+        each with `seat`, `kind`, `event` (the index in the kyoku's events of the logged move of the seat's own turn,
+        or of the discard or kan a response answers), `obs` (the seat's riichienv `Observation` as `serialize_to_base64()`, its events the seat's view of
+        the kyoku from `start_kyoku`), `seat_events` (those events as dicts), `legal` (`legal_actions`'s forms),
+        `move` (the logged move, as its entry of `legal`; a riichi with its discard, a pass `none`), `move_index`
+        and `live`. The discard after a riichi declaration is part of the reach move, not a decision.
+    """
+    if on_error not in ("raise", "record"):
+        raise ValueError(f"on_error is 'raise' or 'record', got {on_error!r}")
+    ks = [[json.loads(e) if isinstance(e, str) else e for e in k] for k in kyokus]
+    out: list[Any] = json.loads(playout_replay(json.dumps(ks), kinds, min_live, max_live, threads))
+    for i, k in enumerate(out):
+        if "error" in k:
+            if on_error == "raise":
+                raise ValueError(f"kyoku {i}: {k['error']}")
+            continue
+        views = k.pop("views")
+        for d in k["decisions"]:
+            d["seat_events"] = views[d["seat"]][:d.pop("n_events")]
+    return out
+

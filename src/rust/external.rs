@@ -6,6 +6,8 @@
 //! through a kyoku, keeping the seat's memo between decisions as the arena keeps it. The Python
 //! `yamawake.external.SuzumePlayer` goes through these same functions, so its moves and scores are these.
 //!
+//! [`legal_moves`] lists an observation's legal moves in the same form without a decision.
+//!
 //! The crate re-exports the riichienv-core fork it is built on ([`crate::riichienv_core`]) and `serde_json`, so a
 //! caller's `Observation` and mjai events are the types these functions take.
 //!
@@ -230,6 +232,15 @@ impl SuzumeSeat {
             self.kyoku = start.cloned();
         }
     }
+}
+
+/// The legal moves of an observation in mjai form, a riichi spelled out per declaring discard (`Choice::legal`
+/// without a decision): the moves `Suzume::choose` and `play_out`'s `legal` list, from the observation alone.
+pub fn legal_moves(obs: &Observation) -> Vec<Move> {
+    crate::playout::observation_entries(obs)
+        .into_iter()
+        .map(|(mjai, action, riichi)| Move { mjai, action, riichi })
+        .collect()
 }
 
 /// The live wall at a kyoku's start (riichienv's `drawable_count` then).

@@ -207,7 +207,8 @@ Python からの利用は以下のように行います。
     res[0][a][s]["delta"]                        # 候補 a・サンプル s での、4 人の局末までの点数の変化
 ```
 - 他家の手牌や残りの山などの隠れた牌は、サンプル（`samples`）として全部・一部を与えるか、乱数の種で生成します。分割牌山（`split_wall=True`）も使えます。
-- `stop_at="next_draw"` では、局末まで打たずに指定の席の次のツモで止め、その席の観測（riichienv の `Observation`）とその席から見たイベント列を返します。
+- `stop_at="next_draw"`・`"next_decision"` では、局末まで打たずに指定の席の次のツモ・次の判断で止め、その席の観測（riichienv の `Observation`）、その席から見たイベント列、合法手を返します。
+- `replay_decisions(kyokus)` は牌譜の局を打ち直し、判断ごとにその席の観測・イベント列・合法手・牌譜の手を返します。`obs_legal_actions(obs)` は観測だけから合法手を返します。
 - 局面とサンプルの形、戻り値などの詳細は [`docs/play_out_spec.md`](docs/play_out_spec.md) を参照。
 
 ## 自作のプレイヤーとの対局

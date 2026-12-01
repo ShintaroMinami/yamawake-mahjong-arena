@@ -53,8 +53,9 @@ def test_forks_play_in_the_loop_and_report_their_kyoku():
             _step(loop, batch)
     for f, d in zip(forks, discards):
         r = results[f]
-        assert {"end", "delta", "scores", "kyotaku", "honba", "renchan", "hora", "ryukyoku", "parent", "seat",
-                "action", "events"} <= set(r)
+        assert {"end", "delta", "scores", "kyotaku", "honba", "renchan", "hora", "ryukyoku", "game_end",
+                "final_scores", "parent", "seat", "action", "events"} <= set(r)
+        assert (r["final_scores"] is not None) == r["game_end"]
         assert (r["parent"], r["seat"], tuple(r["action"])) == (g, s, (d[0], d[1], sorted(d[2])))
         assert r["events"][0]["type"] == "dahai" and r["events"][0]["actor"] == s
     # Results again with release (the default): the forks are freed and reused.

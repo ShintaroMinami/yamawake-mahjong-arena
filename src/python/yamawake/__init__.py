@@ -17,6 +17,8 @@ Low level: `SelfPlayLoop` (the Rust lockstep loop), `SeatTracker` /
 `decision_of` (decision context), `mjai_action_spec` (the answer format),
 `decide` (one rulebot / suzume decision on a position), `play_out` / `legal_actions` /
 `seat_options` (a kyoku played out by in-loop bots from a position in its middle),
+`obs_legal_actions` (the legal actions of an observation in mjai form), `replay_decisions` (logged kyokus
+replayed, each decision as its seat saw it),
 `walls.blob_for_wall` (the wall tables).
 """
 
@@ -29,7 +31,7 @@ from yamawake.agents import (LANE_SUZUME, LANE_OBSERVATION, LANE_RULEBOT,
 from yamawake.context import Decision, SeatTracker, decision_of
 from yamawake.driver import mjai_action_spec, play_games
 from yamawake.match import (GamePlan, MatchPlan, MatchResult, SlotResult, lineup, match_plan, run_match)
-from yamawake.playout import legal_actions, play_out, seat_options
+from yamawake.playout import legal_actions, obs_legal_actions, play_out, replay_decisions, seat_options
 from yamawake.rules import DEFAULT_RULE, UmaRule, rank_of
 from yamawake.walls import FRESH, blob_for_wall, standard_walls
 
@@ -39,6 +41,6 @@ __all__ = ["DEFAULT_RULE", "FRESH", "LANE_SUZUME", "LANE_OBSERVATION",
            "SuzumeAgent", "RulebotAgent", "SeatTracker", "SelfPlayLoop",
            "SlotResult", "TsumogiriAgent", "UmaRule", "blob_for_wall",
            "build_agent", "decide", "decision_of", "legal_actions", "lineup", "match_plan", "mjai_action_spec",
-           "suzume_rules", "play_games", "play_out", "rank_of",
-           "register_agent", "register_resolver", "run_match", "run_sp", "seat_options",
+           "obs_legal_actions", "suzume_rules", "play_games", "play_out", "rank_of",
+           "register_agent", "register_resolver", "replay_decisions", "run_match", "run_sp", "seat_options",
            "standard_walls"]

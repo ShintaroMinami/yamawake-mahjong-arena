@@ -4,10 +4,12 @@ from __future__ import annotations
 import gzip
 import json
 import random
+from collections import Counter
 
 import pytest
 
-from yamawake import build_agent, legal_actions, lineup, play_out, run_match, seat_options
+from yamawake import (build_agent, legal_actions, lineup, obs_legal_actions, play_out, replay_decisions, run_match,
+                      seat_options)
 
 
 def _kyokus(out):
@@ -294,17 +296,17 @@ def test_a_recorded_sample_rebuilds_the_same_play_out(kyoku, split):
                     assert prev["type"] in ("ankan", "kakan", "daiminkan") and prev["actor"] == e["actor"]
 
 
-def _arena_draws(seed, split, seat=0):
-    """One suzume game with `seat` on the observation lane (the same suzume through `SuzumePlayer`): the kyokus of its
-    full log (each with its events' indices in the log) and, per draw of the seat (its log index), the observation
-    the arena gave the seat there and the seat's view of the kyoku through that draw."""
+def _arena_seat(seed, split):
+    """One suzume game with seat 0 on the observation lane (the same suzume through `SuzumePlayer`): the kyokus of
+    its full log (each with its events' indices in the log), every decision of seat 0 by the log's length when it was
+    asked (the observation the arena gave it and its view of the kyoku then), and the game's final scores."""
     import riichienv as rv
 
     from yamawake import SelfPlayLoop, mjai_action_spec
     from yamawake.external import SuzumePlayer
     a = build_agent("suzume")
-    loop = SelfPlayLoop([seed], 2, [[(s, a.lane, dict(a.config)) for s in range(4) if s != seat]], split_wall=split)
-    player, lines, draws = SuzumePlayer("suzume"), [], {}
+    loop = SelfPlayLoop([seed], 2, [[(s, a.lane, dict(a.config)) for s in (1, 2, 3)]], split_wall=split)
+    player, lines, dec = SuzumePlayer("suzume"), [], {}
     while (batch := loop.collect()) is not None:
         acts = []
         for b64 in batch["obs"]:
@@ -312,10 +314,7 @@ def _arena_draws(seed, split, seat=0):
             for e in map(json.loads, obs.new_events()):
                 lines = [] if e["type"] == "start_kyoku" else lines
                 lines += [e] if e["type"] != "start_game" else []
-            if obs.drawn_tile is not None:
-                log = [json.loads(x) for x in loop.mjai_log(0)]
-                at = max(i for i, e in enumerate(log) if e["type"] == "tsumo" and e["actor"] == seat)
-                draws.setdefault(at, (b64, list(lines)))
+            dec[len(loop.mjai_log(0))] = (b64, list(lines))
             acts.append(mjai_action_spec(player.act(obs, lines)))
         loop.apply(acts)
     ks, cur = [], None
@@ -328,7 +327,12 @@ def _arena_draws(seed, split, seat=0):
         elif cur:
             cur[0].append(e)
             cur[1].append(i)
-    return ks, draws
+    return ks, dec, loop.scores()[0]
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["shared", "split"])
+def arena_seat(request):
+    return request.param, *_arena_seat(3, request.param)
 
 
 def _by_kind(b64):
@@ -348,46 +352,125 @@ def _by_kind(b64):
     return norm(d, False)
 
 
-@pytest.mark.parametrize("split", [False, True], ids=["shared", "split"])
-def test_stopped_at_the_next_draw_the_seat_sees_what_the_arena_showed(split):
-    """stop_at="next_draw" (docs/play_out_spec.md section 5): cut at the seat's own moves with the true hidden tiles
-    and the logged move, the play-out stops right after the seat's next draw with the observation the arena gave the
-    seat there (tiles by kind), the seat's view of the kyoku through the draw (also the observation's events), the
-    live wall left and the events after the cut; the other seats are masked in half the cases. A kyoku that ends
-    first gives its end."""
+def _same_view(r, arena):
+    """A stop or a replayed decision shows the seat what the arena showed it: the observation (tiles by kind), its
+    events (also the observation's), its legal actions (also those of the arena's observation) and the live wall."""
+    import base64
+
     import riichienv as rv
-    ks, draws = _arena_draws(3, split)
-    positions, want = [], []
+    b64, lines = arena
+    assert _by_kind(r["obs"]) == _by_kind(b64)
+    assert r["seat_events"] == lines
+    assert [json.loads(x) for x in rv.Observation.deserialize_from_base64(r["obs"]).new_events()] == lines
+    assert r["legal"] == obs_legal_actions(b64)
+    assert r["live"] == json.loads(base64.b64decode(b64))["drawable_count"]
+
+
+def _after(ev, i):
+    """The log index (in the kyoku) at which a seat is asked after event i: past the dora shown with it."""
+    i += 1
+    while i < len(ev) and ev[i]["type"] == "dora":
+        i += 1
+    return i
+
+
+def test_stopped_at_the_seat_it_sees_what_the_arena_showed(arena_seat):
+    """stop_at (docs/play_out_spec.md section 5), cut at the seat's moves with the true hidden tiles, the other seats
+    masked in half the cases: `"next_draw"` with the logged move stops right after the seat's next draw;
+    `"next_decision"` stops at the decision at the position (nothing forced), after a forced chi / pon, or after a
+    riichi declaration forced alone. Each shows what the arena showed the seat there; a kyoku that ends first gives
+    its end."""
+    split, ks, dec, _ = arena_seat
+    jobs = []
     for ev, at in ks:
         for j in range(1, len(ev)):
             if (lg := _logged(ev, j)) is None or lg[0] != 0:
                 continue
+            act = lg[1]
             nxt = next((i for i in range(j, len(ev)) if ev[i]["type"] == "tsumo" and ev[i]["actor"] == 0), None)
-            for masked in (False, True):
-                p = {"events": ev[:j], "seat": 0, "actions": [lg[1]], "samples": [_future(ev, j, split)]}
-                if masked:
-                    p["events"], p["samples"][0]["hands"] = _masked(ev[:j], 0)
-                positions.append(p)
-                want.append((ev, j, nxt, nxt is not None and at[nxt]))
-    res = play_out(positions, split_wall=split, record_events=True, stop_at="next_draw")
-    for (ev, j, nxt, g), r in zip(want, res):
-        r = r[0][0]
-        assert r["forced"] == 1
-        if nxt is None:
-            assert r["end"] in ("hora", "ryukyoku") and "obs" not in r
-            continue
-        b64, lines = draws[g]
-        assert r["end"] == "next_draw" and _by_kind(r["obs"]) == _by_kind(b64)
-        assert r["seat_events"] == lines
-        assert [json.loads(x) for x in rv.Observation.deserialize_from_base64(r["obs"]).new_events()] == lines
-        assert [{k: v for k, v in e.items() if k != "rinshan"} for e in r["events"]] == ev[j:nxt + 1]
-        assert r["rinshan"] == _rinshan(ev, nxt) == bool(r["events"][-1].get("rinshan"))
-        assert r["live"] == 70 - sum(e["type"] == "tsumo" for e in ev[:nxt + 1])
-    assert sum(r[0][0]["end"] == "next_draw" for r in res) > 100
+            cases = [("next_draw", [act], nxt is not None and at[0] + _after(ev, nxt)), ("next_decision", [], at[j])]
+            if act["type"] in ("chi", "pon"):
+                cases.append(("next_decision", [act], at[j] + 1))
+            if act["type"] == "reach":
+                cases.append(("next_decision", [{"type": "reach"}], at[j] + 1))
+            for stop, acts, key in cases:
+                for masked in (False, True):
+                    p = {"events": ev[:j], "seat": 0, "actions": [acts], "samples": [_future(ev, j, split)]}
+                    if masked:
+                        p["events"], p["samples"][0]["hands"] = _masked(ev[:j], 0)
+                    jobs.append((p, stop, key, ev, j, nxt))
+    kinds = Counter()
+    for stop in ("next_draw", "next_decision"):
+        sel = [x for x in jobs if x[1] == stop]
+        res = play_out([x[0] for x in sel], split_wall=split, record_events=True, stop_at=stop)
+        for (p, _, key, ev, j, nxt), r in zip(sel, res):
+            r = r[0][0]
+            if key is False:
+                assert r["end"] in ("hora", "ryukyoku") and "obs" not in r
+                continue
+            assert r["end"] == stop
+            _same_view(r, dec[key])
+            if stop == "next_draw":
+                assert [{k: v for k, v in e.items() if k != "rinshan"} for e in r["events"]] == ev[j:_after(ev, nxt)]
+                assert r["rinshan"] == _rinshan(ev, nxt)
+            kinds[stop, (p["actions"][0] or [{"type": "-"}])[0]["type"]] += 1
+    assert kinds["next_draw", "dahai"] > 50 and kinds["next_decision", "-"] > 50
+    assert kinds["next_decision", "pon"] + kinds["next_decision", "chi"] + kinds["next_decision", "reach"] > 0
 
 
-def test_next_draw_without_forced_moves_and_its_errors(kyoku):
-    """With nothing forced the stop is the seat's first draw after the position; stop_at needs the seat."""
+def test_a_replayed_kyoku_shows_each_decision_as_the_arena_did(arena_seat, tmp_path):
+    """replay_decisions: seat 0's decisions are the arena's (but the discard after a riichi declaration, part of the
+    reach), each showing what the arena showed; every decision's move is its logged one; the records format gives
+    the same."""
+    from yamawake.records import RecordWriter, Records
+    _, ks, dec, _ = arena_seat
+    res = replay_decisions([ev for ev, _ in ks])
+    for (ev, at), r in zip(ks, res):
+        assert sorted(r["wall"]) == list(range(136))
+        got = {}
+        for d in r["decisions"]:
+            assert d["legal"][d["move_index"]] == d["move"]
+            if d["seat"] == 0:
+                got[at[0] + (_after(ev, d["event"]) if d["kind"] == "react" else d["event"])] = d
+        want = {k for k in dec if at[0] < k <= at[-1] + 1 and ev[k - at[0] - 1] != {"type": "reach", "actor": 0}}
+        assert set(got) == want
+        for k, d in got.items():
+            _same_view(d, dec[k])
+    assert {d["kind"] for r in res for d in r["decisions"]} == {"draw", "call", "react"}
+    few = replay_decisions([ev for ev, _ in ks], kinds=["draw"], min_live=4, max_live=7)
+    assert [[d for d in r["decisions"] if d["kind"] == "draw" and 4 <= d["live"] <= 7] for r in res] == \
+        [r["decisions"] for r in few]
+    w = RecordWriter()
+    w.add_game([{"type": "start_game", "names": list("abcd")}] + sum([ev + [{"type": "end_kyoku"}] for ev, _ in ks], [])
+               + [{"type": "end_game"}])
+    w.save(tmp_path)
+    rec = Records(tmp_path)
+    assert replay_decisions([rec.kyoku_events(k) for k in rec.kyokus(0)]) == res
+    with pytest.raises(ValueError, match="full-information"):
+        replay_decisions([_masked(ks[0][0], 0)[0]])
+    # A kyoku cut before its end: the decisions before the cut, none made up for the one pending there.
+    ev = ks[0][0]
+    for cut in (len(ev) // 3, len(ev) // 2):
+        part = replay_decisions([ev[:cut]])[0]["decisions"]
+        assert part == res[0]["decisions"][:len(part)] and len(part) < len(res[0]["decisions"])
+
+
+def test_the_last_kyoku_ends_the_game_with_its_final_scores(arena_seat):
+    """game_end / final_scores (the engine's step to the next kyoku): only the game's last kyoku ends it, with the
+    game's final scores."""
+    split, ks, _, final = arena_seat
+    positions = []
+    for ev, _ in ks:
+        j = next(i for i in range(1, len(ev)) if _logged(ev, i))
+        positions.append({"events": ev[:j], "seat": _logged(ev, j)[0], "actions": [_logged(ev, j)[1]],
+                          "samples": [_future(ev, j, split)]})
+    res = [r[0][0] for r in play_out(positions, split_wall=split)]
+    assert [r["game_end"] for r in res] == [False] * (len(ks) - 1) + [True]
+    assert res[-1]["final_scores"] == list(final) and all(r["final_scores"] is None for r in res[:-1])
+
+
+def test_stop_at_without_forced_moves_and_its_errors(kyoku):
+    """With nothing forced, next_draw is the seat's first draw after the position; stop_at needs the seat."""
     ev = kyoku
     j = next(i for i in range(10, len(ev)) if _logged(ev, i) and ev[i]["type"] == "dahai")
     seat, _ = _logged(ev, j)

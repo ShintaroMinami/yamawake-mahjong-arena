@@ -614,6 +614,59 @@ fn playout_legal(py: Python<'_>, position: String) -> PyResult<String> {
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
+/// `yamawake.playout.obs_legal_actions`: per base64 observation, its legal moves in mjai form
+/// (`external::legal_moves`), as JSON.
+#[pyfunction]
+fn observation_legal(py: Python<'_>, obs: Vec<String>) -> PyResult<String> {
+    use riichienv_core::observation::Observation;
+    let out = py.allow_threads(|| {
+        obs.iter()
+            .map(|b| {
+                let o = Observation::deserialize_from_base64(b).map_err(|e| format!("obs deserialize failed: {e:?}"))?;
+                Ok(crate::external::legal_moves(&o).into_iter().map(|m| m.mjai).collect::<Vec<_>>())
+            })
+            .collect::<Result<Vec<_>, String>>()
+    });
+    out.map(|v| serde_json::json!(v).to_string()).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+/// `yamawake.playout.replay_decisions`: kyokus as a JSON list of event lists, the decisions to keep; per kyoku
+/// `playout::replay_kyoku`'s result or `{"error"}`, as JSON, the kyokus in parallel.
+#[pyfunction]
+#[pyo3(signature = (kyokus, kinds=None, min_live=None, max_live=None, threads=None))]
+fn playout_replay(
+    py: Python<'_>,
+    kyokus: String,
+    kinds: Option<Vec<String>>,
+    min_live: Option<u32>,
+    max_live: Option<u32>,
+    threads: Option<usize>,
+) -> PyResult<String> {
+    use pyo3::exceptions::PyValueError;
+    use rayon::prelude::*;
+    let ks = json_arg(&kyokus)?;
+    let ks = ks.as_array().ok_or_else(|| PyValueError::new_err("kyokus must be a list"))?;
+    let kinds = kinds.unwrap_or_default();
+    if let Some(k) = kinds.iter().find(|k| !matches!(k.as_str(), "draw" | "call" | "react")) {
+        return Err(PyValueError::new_err(format!("kinds holds {k:?} (draw, call, react)")));
+    }
+    let filter = crate::playout::ReplayFilter { kinds, min_live, max_live };
+    let out = py
+        .allow_threads(|| {
+            on_threads(threads, || {
+                ks.par_iter()
+                    .map(|k| {
+                        let evs = k.as_array().ok_or_else(|| "a kyoku is not a list of events".to_string());
+                        evs.and_then(|e| crate::playout::replay_kyoku(e, &filter))
+                            .unwrap_or_else(|e| serde_json::json!({"error": e}))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(serde_json::Value::Array(out).to_string())
+}
+
 /// `yamawake.playout.seat_options`: positions as a JSON list and the in-loop bot (kind, config) of the seat; per
 /// position `{"legal", "choice"}` or `{"error"}`, as JSON, the positions in parallel.
 #[pyfunction]
@@ -643,7 +696,8 @@ fn playout_seat_options(
 
 /// `yamawake.playout.play_out`: positions as a JSON list, the four seats' in-loop bots as (kind, config); returns
 /// `results[i][a][s]` (a result, or `{"error"}`) as JSON. The (position, sample) pairs run in parallel, each rebuilt
-/// once for all its forced action lists. `stop_at`: `None` (the kyoku's end) or `"next_draw"` (the seat's next draw).
+/// once for all its forced action lists. `stop_at`: `None` (the kyoku's end), `"next_draw"` or `"next_decision"`
+/// (`playout::Stop`).
 #[pyfunction]
 #[pyo3(signature = (positions, bots, split_wall=false, threads=None, record_events=false, record_samples=false,
                     stop_at=None))]
@@ -658,12 +712,8 @@ fn playout_play_out(
     stop_at: Option<String>,
 ) -> PyResult<String> {
     use pyo3::exceptions::PyValueError;
-    let next_draw = match stop_at.as_deref() {
-        None => false,
-        Some("next_draw") => true,
-        Some(s) => return Err(PyValueError::new_err(format!("stop_at is None or 'next_draw', got {s:?}"))),
-    };
-    let opts = crate::playout::Opts { record: record_events, samples: record_samples, next_draw };
+    let stop = crate::playout::Stop::parse(stop_at.as_deref()).map_err(PyValueError::new_err)?;
+    let opts = crate::playout::Opts { record: record_events, samples: record_samples, stop };
     use rayon::prelude::*;
     use serde_json::{Value, json};
     let ps = json_arg(&positions)?;
@@ -721,6 +771,8 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(suzume_config, m)?)?;
     m.add_function(wrap_pyfunction!(decide_one, m)?)?;
     m.add_function(wrap_pyfunction!(playout_legal, m)?)?;
+    m.add_function(wrap_pyfunction!(observation_legal, m)?)?;
+    m.add_function(wrap_pyfunction!(playout_replay, m)?)?;
     m.add_function(wrap_pyfunction!(playout_seat_options, m)?)?;
     m.add_function(wrap_pyfunction!(playout_play_out, m)?)?;
     m.add_class::<SelfPlayLoop>()?;
