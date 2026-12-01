@@ -263,7 +263,9 @@ run in parallel inside Rust.
   legal moves, the logged move); `obs_legal_actions(obs)` gives the legal moves of an observation alone.
   `reaction_masks(kyokus)` gives, per discard and kakan, what each seat could do in response (ron, pon, daiminkan,
   chi); `observations_after_draw(events, event, tiles)` redoes one draw with other tiles (observation, legal moves,
-  tsumo win). Rust callers reach the same through `yamawake::external`.
+  tsumo win; `moves_after_draw` without the observation, lighter). `score_wins(obs, events, tiles)` scores a seat's
+  own wins from its observation and view alone; `hand_waits(obs)` / `is_tenpai(obs)` give its waits. Rust callers
+  reach the same through `yamawake::external`.
 - The forms of positions and samples, the return values and other details: [`docs/play_out_spec.md`](docs/play_out_spec.md)
   (Japanese).
 

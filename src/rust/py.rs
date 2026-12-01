@@ -708,8 +708,7 @@ fn playout_after_draw(py: Python<'_>, events: String, event: usize, tiles: Vec<S
         crate::external::observations_after_draw(ev, event, &ts)?
             .into_iter()
             .map(|a| {
-                let tsumo = a.tsumo.map(|t| json!({"han": t.han, "fu": t.fu, "yaku": t.yaku, "yakuman": t.yakuman,
-                                                    "deltas": t.deltas, "ura_indicators": t.ura_indicators}));
+                let tsumo = a.tsumo.map(|t| tsumo_json(&t));
                 Ok(json!({
                     "pai": a.pai,
                     "obs": a.obs.serialize_to_base64().map_err(|e| format!("obs serialize failed: {e:?}"))?,
@@ -720,6 +719,88 @@ fn playout_after_draw(py: Python<'_>, events: String, event: usize, tiles: Vec<S
             .collect::<Result<Vec<_>, String>>()
     });
     out.map(|v| serde_json::Value::Array(v).to_string()).map_err(PyValueError::new_err)
+}
+
+/// `yamawake.playout.moves_after_draw`: as `playout_after_draw`, per tile `{"pai", "legal", "tsumo"}`
+/// (`external::moves_after_draw`), as JSON.
+#[pyfunction]
+fn playout_moves_after_draw(py: Python<'_>, events: String, event: usize, tiles: Vec<String>) -> PyResult<String> {
+    use pyo3::exceptions::PyValueError;
+    use serde_json::json;
+    let ev = json_arg(&events)?;
+    let ev = ev.as_array().ok_or_else(|| PyValueError::new_err("events must be a list"))?;
+    let out = py.allow_threads(|| {
+        let ts: Vec<&str> = tiles.iter().map(String::as_str).collect();
+        crate::external::moves_after_draw(ev, event, &ts).map(|v| {
+            v.into_iter()
+                .map(|a| {
+                    json!({
+                        "pai": a.pai,
+                        "legal": a.legal.into_iter().map(|m| m.mjai).collect::<Vec<_>>(),
+                        "tsumo": a.tsumo.map(|t| tsumo_json(&t)),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    out.map(|v| serde_json::Value::Array(v).to_string()).map_err(PyValueError::new_err)
+}
+
+/// A tsumo win (`external::TsumoWin`) as the Python functions give it.
+fn tsumo_json(t: &crate::external::TsumoWin) -> serde_json::Value {
+    serde_json::json!({"han": t.han, "fu": t.fu, "yaku": t.yaku, "yakuman": t.yakuman, "deltas": t.deltas,
+                       "ura_indicators": t.ura_indicators})
+}
+
+/// `yamawake.wins.score_wins`: per item `{"obs": base64, "events": the seat's view, "tiles", "tsumo"}` (a JSON
+/// list), its wins (`external::score_wins`, per tile a dict or null) or `{"error"}`, as JSON, the items in parallel.
+/// The observation's `drawable_count` and `last_discarder` come from the events (`external::observation_from_base64`).
+#[pyfunction]
+#[pyo3(signature = (items, threads=None))]
+fn wins_score(py: Python<'_>, items: String, threads: Option<usize>) -> PyResult<String> {
+    use pyo3::exceptions::PyValueError;
+    use rayon::prelude::*;
+    use serde_json::json;
+    let its = json_arg(&items)?;
+    let its = its.as_array().ok_or_else(|| PyValueError::new_err("items must be a list"))?;
+    let one = |it: &serde_json::Value| -> Result<serde_json::Value, String> {
+        let events = it["events"].as_array().ok_or("events must be a list")?;
+        let obs = crate::external::observation_from_base64(it["obs"].as_str().ok_or("obs must be base64")?, events)?;
+        let tiles: Vec<&str> = it["tiles"].as_array().ok_or("tiles must be a list")?.iter()
+            .map(|t| t.as_str().ok_or("a tile must be a string")).collect::<Result<_, _>>()?;
+        let wins = crate::external::score_wins(&obs, events, &tiles, it["tsumo"].as_bool().unwrap_or(false))?;
+        Ok(json!(wins.into_iter().map(|w| w.map(|w| json!({
+            "han": w.han, "fu": w.fu, "yaku": w.yaku, "yakuman": w.yakuman, "ron": w.ron, "tsumo_oya": w.tsumo_oya,
+            "tsumo_ko": w.tsumo_ko, "ura_indicators": w.ura_indicators}))).collect::<Vec<_>>()))
+    };
+    let out = py
+        .allow_threads(|| {
+            on_threads(threads, || {
+                its.par_iter().map(|it| one(it).unwrap_or_else(|e| json!({"error": e}))).collect::<Vec<_>>()
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(serde_json::Value::Array(out).to_string())
+}
+
+/// `yamawake.wins.hand_waits`: per base64 observation its waits as mjai tile types (`external::hand_waits`) or
+/// `{"error"}`, as JSON.
+#[pyfunction]
+fn wins_waits(py: Python<'_>, obs: Vec<String>) -> PyResult<String> {
+    use riichienv_core::observation::Observation;
+    use serde_json::json;
+    let out = py.allow_threads(|| {
+        obs.iter()
+            .map(|b| {
+                Observation::deserialize_from_base64(b)
+                    .map_err(|e| format!("obs deserialize failed: {e:?}"))
+                    .and_then(|o| crate::external::hand_waits(&o))
+                    .map(|w| json!(w.into_iter().map(crate::playout::kind_name).collect::<Vec<_>>()))
+                    .unwrap_or_else(|e| json!({"error": e}))
+            })
+            .collect::<Vec<_>>()
+    });
+    Ok(serde_json::Value::Array(out).to_string())
 }
 
 /// `yamawake.playout.seat_options`: positions as a JSON list and the in-loop bot (kind, config) of the seat; per
@@ -755,7 +836,7 @@ fn playout_seat_options(
 /// (`playout::Stop`).
 #[pyfunction]
 #[pyo3(signature = (positions, bots, split_wall=false, threads=None, record_events=false, record_samples=false,
-                    stop_at=None))]
+                    stop_at=None, record_full=false))]
 fn playout_play_out(
     py: Python<'_>,
     positions: String,
@@ -765,10 +846,11 @@ fn playout_play_out(
     record_events: bool,
     record_samples: bool,
     stop_at: Option<String>,
+    record_full: bool,
 ) -> PyResult<String> {
     use pyo3::exceptions::PyValueError;
     let stop = crate::playout::Stop::parse(stop_at.as_deref()).map_err(PyValueError::new_err)?;
-    let opts = crate::playout::Opts { record: record_events, samples: record_samples, stop };
+    let opts = crate::playout::Opts { record: record_events, record_full, samples: record_samples, stop };
     use rayon::prelude::*;
     use serde_json::{Value, json};
     let ps = json_arg(&positions)?;
@@ -830,6 +912,9 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(playout_replay, m)?)?;
     m.add_function(wrap_pyfunction!(playout_reaction_masks, m)?)?;
     m.add_function(wrap_pyfunction!(playout_after_draw, m)?)?;
+    m.add_function(wrap_pyfunction!(playout_moves_after_draw, m)?)?;
+    m.add_function(wrap_pyfunction!(wins_score, m)?)?;
+    m.add_function(wrap_pyfunction!(wins_waits, m)?)?;
     m.add_function(wrap_pyfunction!(playout_seat_options, m)?)?;
     m.add_function(wrap_pyfunction!(playout_play_out, m)?)?;
     m.add_class::<SelfPlayLoop>()?;

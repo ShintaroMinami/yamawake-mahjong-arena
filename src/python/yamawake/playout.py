@@ -17,12 +17,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from yamawake._core import (observation_legal, playout_after_draw, playout_legal, playout_play_out,
-                            playout_reaction_masks, playout_replay, playout_seat_options)
+from yamawake._core import (observation_legal, playout_after_draw, playout_legal, playout_moves_after_draw,
+                            playout_play_out, playout_reaction_masks, playout_replay, playout_seat_options)
 from yamawake.agents import IN_LOOP_LANES, build_agent
 
-__all__ = ["legal_actions", "obs_legal_actions", "observations_after_draw", "play_out", "reaction_masks",
-           "replay_decisions", "seat_options"]
+__all__ = ["legal_actions", "moves_after_draw", "obs_legal_actions", "observations_after_draw", "play_out",
+           "reaction_masks", "replay_decisions", "seat_options"]
 
 
 def _bot(spec: str) -> tuple[str, dict]:
@@ -104,7 +104,7 @@ def seat_options(positions: list[dict], player: str = "suzume", threads: int | N
 
 
 def play_out(positions: list[dict], players: str | list[str] = "suzume", split_wall: bool = False,
-             threads: int | None = None, record_events: bool = False, record_samples: bool = False,
+             threads: int | None = None, record_events: bool | str = False, record_samples: bool = False,
              on_error: str = "raise", stop_at: str | None = None) -> list:
     """Play each position's kyoku out, for every forced action list and every sample.
 
@@ -115,7 +115,10 @@ def play_out(positions: list[dict], players: str | list[str] = "suzume", split_w
         players: One in-loop bot spec for all four seats, or four.
         split_wall: Draw from per-seat queues (`wall_queues`) as the arena's split walls do.
         threads: Threads to use (`None`: every core).
-        record_events: Also return each play-out's mjai events (a rinshan draw marked `"rinshan": true`).
+        record_events: Also return each play-out's mjai events (a rinshan draw marked `"rinshan": true`): `True`
+            from the position on, `"full"` the kyoku's full-information events from its `start_kyoku` (the
+            position's moves as rebuilt, the hidden tiles as the sample laid them out), as `observations_after_draw`
+            and `replay_decisions` take them.
         record_samples: Also return the sample as it came out at the position (`sample`, in the input form with
             every part given: fed back without a seed it rebuilds the same position) and the four hands there
             (`hands`).
@@ -141,12 +144,15 @@ def play_out(positions: list[dict], players: str | list[str] = "suzume", split_w
         raise ValueError(f"on_error is 'raise' or 'record', got {on_error!r}")
     if stop_at not in (None, "next_draw", "next_decision"):
         raise ValueError(f"stop_at is None, 'next_draw' or 'next_decision', got {stop_at!r}")
+    if record_events not in (False, True, "full"):
+        raise ValueError(f"record_events is False, True or 'full', got {record_events!r}")
     specs = [players] * 4 if isinstance(players, str) else list(players)
     if len(specs) != 4:
         raise ValueError("players is one spec or four")
     bots = [_bot(s) for s in specs]
     out: list[Any] = json.loads(playout_play_out(json.dumps([_position(p) for p in positions]), bots,
-                                                 split_wall, threads, record_events, record_samples, stop_at))
+                                                 split_wall, threads, bool(record_events), record_samples, stop_at,
+                                                 record_events == "full"))
     if on_error == "raise":
         for i, per_action in enumerate(out):
             for a, per_sample in enumerate(per_action):
@@ -247,3 +253,21 @@ def observations_after_draw(events: list, event: int, tiles: list[str]) -> list[
     """
     evs = [json.loads(e) if isinstance(e, str) else e for e in events]
     return json.loads(playout_after_draw(json.dumps(evs), event, list(tiles)))
+
+
+def moves_after_draw(events: list, event: int, tiles: list[str]) -> list[dict]:
+    """`observations_after_draw` without the observation: lighter, for the legal moves and the tsumo win alone.
+
+    Args:
+        events: The kyoku's full-information mjai events, as `observations_after_draw` takes them.
+        event: The index in `events` of the draw.
+        tiles: The tiles to draw instead (mjai kinds).
+
+    Returns:
+        Per tile `{"pai", "legal", "tsumo"}`, the same as `observations_after_draw` gives.
+
+    Raises:
+        ValueError: As `observations_after_draw`.
+    """
+    evs = [json.loads(e) if isinstance(e, str) else e for e in events]
+    return json.loads(playout_moves_after_draw(json.dumps(evs), event, list(tiles)))

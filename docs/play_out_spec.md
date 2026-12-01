@@ -43,11 +43,14 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
 |---|---|---|
 | `legal_actions(position)` | 指定の席の今の判断で合法な手の一覧（mjai の形） | 1（実装済み） |
 | `seat_options(positions, player="suzume", threads=None)` | 局面ごとに、合法な手の一覧、ボットが選ぶ手、suzume では手ごとの点数 | 1、2（実装済み。点数は 0.16.0 から） |
-| `play_out(positions, players="suzume", split_wall=False, threads=None, record_events=False, record_samples=False, on_error="raise", stop_at=None)` | 局面 × 指定の手 × サンプルの組ごとの局末の結果。`stop_at` では、指定の席の次のツモ・次の判断の局面（観測、イベント列、合法手） | 1（実装済み。`stop_at="next_draw"` は 0.19.1、`"next_decision"`・`legal`・`game_end` は 0.19.2 から） |
+| `play_out(positions, players="suzume", split_wall=False, threads=None, record_events=False, record_samples=False, on_error="raise", stop_at=None)` | 局面 × 指定の手 × サンプルの組ごとの局末の結果。`stop_at` では、指定の席の次のツモ・次の判断の局面（観測、イベント列、合法手） | 1（実装済み。`stop_at="next_draw"` は 0.19.1、`"next_decision"`・`legal`・`game_end` は 0.19.2、`record_events="full"` は 0.19.5 から） |
 | `obs_legal_actions(obs)` | 観測（riichienv の `Observation`）だけから、その席の合法手（mjai の形） | 0.19.2 から |
 | `replay_decisions(kyokus, kinds=None, min_live=None, max_live=None, threads=None, on_error="raise")` | 牌譜の局を打ち直し、判断ごとに、その席の観測・イベント列・合法手・牌譜の手。`kinds=["predraw"]` では、ツモごとにその直前の局面 | 0.19.2 から（`step`・`on_error="partial"` は 0.19.3、`"predraw"` は 0.19.4 から） |
 | `reaction_masks(kyokus, threads=None)` | 牌譜の局の打牌・加槓ごとに、各席が反応でできたこと（ロン・ポン・大明槓・チーのビット）。観測は作らない | 0.19.4 から |
 | `observations_after_draw(events, event, tiles)` | 牌譜の局の 1 つのツモを、ほかの牌に替えて引いたときの、その席の観測・合法手・ツモ和了の結果（裏ドラなし） | 0.19.4 から |
+| `moves_after_draw(events, event, tiles)` | `observations_after_draw` から観測を除いた軽い版（合法手とツモ和了の結果だけ） | 0.19.5 から |
+| `score_wins(obs, events, tiles, tsumo=False)` | 席の観測とその席から見た局の出来事だけから、自分の手のツモ和了・ロンの点数（裏ドラなし） | 0.19.5 から |
+| `hand_waits(obs)`・`is_tenpai(obs)` | 席の 13 枚の待ちと聴牌（自分で 4 枚持つ牌の待ちは除く） | 0.19.5 から |
 | `SelfPlayLoop.from_positions(...)` | 局の途中から始める対局ループ（一部の席を Python のプレイヤーが打つ） | 3 |
 
 - どれも `yamawake` から import します。
@@ -222,7 +225,7 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
 | `ryukyoku` | 流局のとき：`reason`、`deltas`、`tenpai`（荒牌平局のとき 4 人の聴牌の有無。エンジンの判定と同じ `HandEvaluator::is_tenpai`） |
 | `forced` | 強制した手のうち、実際に打った数 |
 | `n_decisions` | プレイアウトの中でボットが判断した数 |
-| `events` | `record_events=True` のときだけ：局面の後から局の終わりまでの mjai のイベント（エンジンの全情報の牌譜。入力で伏せた席のツモも実際の牌）。嶺上牌のツモには `"rinshan": true` を付ける |
+| `events` | `record_events=True` のときだけ：局面の後から局の終わりまでの mjai のイベント（エンジンの全情報の牌譜。入力で伏せた席のツモも実際の牌）。嶺上牌のツモには `"rinshan": true` を付ける。`record_events="full"`（0.19.5 から）では、局の `start_kyoku` からの全情報のイベント（局面までの手は組み立て直したもの、伏せた牌はサンプルが置いたもの）。そのまま `observations_after_draw`・`moves_after_draw`・`replay_decisions` に渡せる |
 | `sample` | `record_samples=True` のときだけ：局面の時点で決まったサンプル。入力のサンプルと同じ形で、伏せた席の `hands`、`wall` か `wall_queues`（局面の後の残り）、`rinshan`、`dora`、`ura`、`undrawn` をすべて持つ。これを種なしで渡し直すと、同じプレイアウトが完全に再現される |
 | `hands` | `record_samples=True` のときだけ：局面の時点の 4 人の手牌 |
 | `game_end` | この局で半荘が終わるか（0.19.2 から）。エンジンが次局へ進める処理（`_initialize_next_round`）を写しの上で行って決める（トビ、オーラスの親の和了止め、西入など、エンジンの規則のまま） |
@@ -338,6 +341,45 @@ labels = [res[0][a][0]["delta"][2] for a in range(len(cands))]  # 候補ごと�
     - `ura_indicators` は、立直中ならめくる裏ドラ表示牌の数（ドラ表示牌と同じ、1 ＋ カンの数）で、立直していなければ 0 です。
 - Rust では `yamawake::external::observations_after_draw(&[Value], event, &[&str])`（と `_mjai`）。牌ごとに `AfterDraw { pai, obs, legal, tsumo: Option<TsumoWin> }` を返します。
 
+### `moves_after_draw(events, event, tiles)`（0.19.5 から）
+
+`observations_after_draw` から観測を除いた軽い版です。合法手とツモ和了の結果だけが要るときに使います。
+
+- 引数と、牌ごとの `pai`・`legal`・`tsumo` は `observations_after_draw` と同じです。
+- 合法手は観測からではなくエンジンの状態から作り、局はエンジンの mjai のログを止めて打ち直します。観測も、局の初めからのイベント列の写しも作らないので、1 回の呼び出しが軽くなります。
+- Rust では `yamawake::external::moves_after_draw(&[Value], event, &[&str])`（と `_mjai`）。牌ごとに `MovesAfterDraw { pai, legal, tsumo: Option<TsumoWin> }` を返します。
+
+### `score_wins(obs, events, tiles, tsumo=False)`（0.19.5 から）
+
+席の観測と、その席から見た局の出来事だけから、自分の手の和了を、エンジンと同じに点数にします。ほかの席の手牌や山は使わないので、対局中のエージェントも使えます。
+
+- `tsumo=True`：今のツモ牌でツモ和了した場合です。`tiles` はその牌 1 つで、手牌はツモ牌を含みます（副露を 3 枚と数えて 14 枚）。
+- `tsumo=False`：`tiles` の各牌でロンした場合です（手牌は 13 枚）。
+- 牌ごとに、和了の形で役があれば dict、なければ `None` を返します。欄は次のとおりです。
+  - `han`、`fu`、`yaku`（riichienv の役の番号。ドラと赤を含み、裏ドラは含まない）、`yakuman`。
+  - `ron`：ロンの支払い（本場を含む）。
+  - `tsumo_oya`・`tsumo_ko`：ツモの、親の支払い（自分が親なら 0）と子 1 人の支払い（本場を含む）。供託はこの上に和了者が受け取ります。
+  - `ura_indicators`：立直中ならめくる裏ドラ表示牌の数、立直していなければ 0。
+- 観測から読むもの：手牌・副露、立直、ドラ表示牌、場風・自風、本場・供託、残りの生きた山（海底・河底）。
+- 観測が持たないもの（ダブル立直、一発、嶺上開花、槍槓、第一巡の天和・地和）は、`events`（その席から見た `start_kyoku` からの出来事。全情報の出来事でもよい）から、エンジンと同じ規則で決めます。
+  - 第一巡：鳴きもカンもなく、打牌が 4 回未満のあいだ。
+  - ダブル立直：第一巡のうちに立直を宣言した。
+  - 一発：宣言牌の打牌の後に、自分の次の打牌も、誰の鳴き・カンもない。槍槓の対象の加槓は、まだ成立していないので数えません。
+  - 嶺上開花：自分のカンの直後のツモ。
+  - 槍槓：他家の加槓（または暗槓）へのロン。
+- 天鳳の規則で計算します（ダブル役満にしない役満の上限もエンジンと同じ）。本場は自分が受け取るものとします（複数がロンしたときは、上家側の最初の和了者だけが受け取る）。振聴は見ず、包は入れません。
+- `obs` を並べたリストを渡すと、`events`・`tiles`・`tsumo` も観測ごとのリストとして受け取り、並列に処理します（`tsumo` は 1 つの値でもよい）。
+- 観測の `drawable_count` は `events` から数え直します（`external::observation_from_base64`）。
+- Rust では `yamawake::external::score_wins(&obs, &kyoku_events, &[&str], tsumo)`。戻り値は `Result<Vec<Option<WinScore>>, String>` です。依頼の形（観測だけ）と違って出来事も受け取るのは、上の状況が観測にないためです。
+
+### `hand_waits(obs)`・`is_tenpai(obs)`（0.19.5 から）
+
+席の 13 枚（副露を 3 枚と数える）が待つ牌の種類（mjai の形。`"5m"` は赤も含む）と、聴牌かどうかを返します。
+
+- 待ちはエンジンの `HandEvaluator` のものです。ただし、自分で 4 枚とも持っている（手牌と副露）種類の牌の待ちは除きます。その牌しか待たない形は聴牌にしません。観測の `waits`・`is_tenpai` は、この牌も待ちに含めます。
+- リストを渡すと、観測ごとのリストを返します。
+- Rust では `yamawake::external::hand_waits(&obs)`（牌の種類 0〜33）と `is_tenpai(&obs)`。
+
 ### Rust の入口（0.19.4 から）
 
 tide_rs のように、Rust から全局を処理する呼び出し側のための入口です。どれも `yamawake::external` にあります。
@@ -347,6 +389,8 @@ tide_rs のように、Rust から全局を処理する呼び出し側のため�
 | `reaction_masks` / `reaction_masks_mjai` | 上の `reaction_masks` |
 | `replay_predraw` / `replay_predraw_mjai` | `replay_decisions` の `"predraw"`。`PreDraw { seat, event, step, live_before, rinshan, pai, obs }`（`obs` は `Observation`、`live_before` は Python の `live`） |
 | `observations_after_draw` / `observations_after_draw_mjai` | 上の `observations_after_draw` |
+| `moves_after_draw` / `moves_after_draw_mjai` | 上の `moves_after_draw`（0.19.5 から） |
+| `score_wins`・`hand_waits`・`is_tenpai` | 上の同じ名前のもの（0.19.5 から） |
 
 - `_mjai` の版は riichienv の `MjaiEvent` の列を受け取ります。ただし `MjaiEvent` は `hora` の `yaku` を（名前, 翻）の組として読むので、yamawake の牌譜（役の番号）をそのまま `MjaiEvent` にはできません。読む前に `yaku` を除いてください（局の終わりの読み取りには使わない）。
 
@@ -388,7 +432,7 @@ tide_rs のように、Rust から全局を処理する呼び出し側のため�
 
 `reaction_masks` は、同じ打ち直しを、エンジンの mjai のログを止めて行い、応答を待つたびに聞かれた席の合法手（エンジンの `_get_legal_actions_internal`。観測の合法手もこれ）をビットにします。
 
-`observations_after_draw` は、局をそのツモまで打ち直し、牌ごとにエンジンの状態を複製して、引いた牌を替えます（引いた牌と、その席に見えない同じ種類の牌を入れ替え、その席の `tsumo` の行も書き換える）。ツモ和了は、さらに複製した状態で裏ドラ表示牌をその席の手にない種類のドラになる牌に置き換え、エンジンでツモ和了を打って、その `hora` を読みます。
+`observations_after_draw` は、局をそのツモまで打ち直し、牌ごとにエンジンの状態を複製して、引いた牌を替えます（引いた牌と、その席に見えない同じ種類の牌を入れ替え、その席の `tsumo` の行も書き換える）。ツモ和了は、さらに複製した状態で裏ドラ表示牌をその席の手にない種類のドラになる牌に置き換え、エンジンでツモ和了を打って、その結果（エンジンの `win_results` と点数の変化。`hora` の行に書くものと同じ）を読みます。`moves_after_draw` は、同じことをエンジンの mjai のログを止めて行い、合法手を観測ではなくエンジンの状態（その席の合法手、手牌、副露、ツモ牌。観測が持つものと同じ）から作ります。
 
 `legal_actions` と `seat_options` は、手順 1〜5 までを行い、エンジンの合法手（とボットの判断）を mjai の形に直して返します。立直は、局面を複製して立直を宣言し、その後の合法な打牌を並べます。
 
@@ -410,10 +454,14 @@ tide_rs のように、Rust から全局を処理する呼び出し側のため�
 | **打ち直しの `step` と `on_error="partial"`**（2026-12-01）：4 席とも観測の経路で suzume が打つ対局（普通の牌山・分割牌山 × 6 対局）。arena の 1 回の collect / apply がエンジンの 1 step なので、局の初めからの回数で判断に番号を付ける。各局の後半の手出しの打牌を手にない牌に書き換えて、`"partial"` も試す | 打ち直しの判断（ツモの後 5,380、反応 1,390、鳴いた後の打牌 121）の（局、`step`、席）が、arena が聞いた判断（立直の宣言の直後 107 件を除く）と同じ集合で、`obs`・`seat_events` も一致。書き換えた 107 局のうち 105 局が失敗し、失敗の前までの判断が、書き換える前の局の打ち直しと一致（残る 2 局は、書き換えても矛盾なく打ち直せた） |
 | **半荘の終わり**（2026-12-01）：rulebot・suzume 各 4 人 × 普通の牌山・分割牌山 × 20 対局（672 局）の各局を、本当の隠れた牌と牌譜の手でプレイアウトする | `game_end` は、すべての対局で最後の局だけ。`final_scores` は対局の最終点と一致（供託の残りがトップに加わった 6 局を含む） |
 | **反応のマスク・ツモの直前・引く牌の差し替え**（2026-12-01）：rulebot・suzume 各 4 人 × 普通の牌山・分割牌山 × 8 対局（1,340 局）を、`replay_decisions` と比べる | `reaction_masks` の 63,576 件（0 でないもの 16,272、ロンのビット 716）が、`"react"` の判断の合法手と一致。`"predraw"` の 61,904 件（嶺上牌 148）が、直後の判断の観測から引いた牌を除いたものと一致し、そのうち直前に反応を聞かれていた 10,632 件は、そのときの手牌・副露・待ちとも一致。`observations_after_draw` は、無作為に選んだ 400 のツモで、牌譜の牌では直後の判断の観測と合法手に一致し、その席に見えない牌（延べ 14,034）はすべて作れ、4 枚とも見えている牌（延べ 766）はすべてエラー。牌譜のツモ和了 488 件（立直 256、裏ドラが乗った 48）は、符と役（裏ドラを除く）が一致し、翻と点数の移動は裏ドラがなければ一致、あれば少ない |
-| **エンジンが打ったときの提示との一致**（2026-12-01）：suzume 4 人の東風戦を Rust でエンジンに直接打たせ、応答の窓ごとに聞かれた席の合法手、ツモごとの step・観測・合法手、ツモ和了を記録して、その牌譜を打ち直す（`tests/external.rs`） | `reaction_masks`・`replay_predraw`・`observations_after_draw` が記録と一致。`serde_json` の値と riichienv の `MjaiEvent` のどちらから読んでも同じ結果 |
+| **軽い版の一致**（2026-12-02）：rulebot・suzume 各 4 人 × 普通の牌山・分割牌山 × 4 対局の牌譜から、無作為に選んだ 600 のツモで、その席に見えない牌をすべて渡す | `moves_after_draw` の合法手とツモ和了の結果が、延べ 21,100 牌（ツモ和了 132、立直の宣言ができる 988 を含む）のすべてで `observations_after_draw` と一致 |
+| **自分の和了の点数**（2026-12-02）：`score_wins` を、エンジンが実際に打った和了と比べる。(1) suzume（`aggression=0.6`）4 人の半荘 2,000 対局を Rust でエンジンに直接打たせ、エンジンがロン・ツモを示すたびに、局面を複製してその席だけ和了させる。(2) 上の 1,340 局の、海底・嶺上・立直者・第一巡のツモで、その席に見えない牌をすべて `observations_after_draw` で引かせる。(3) 配牌で聴牌の局を作り、天和・地和を打たせる | (1) ロン 13,297 件（槍槓 1、ダブル立直 23、河底 109、一発 1,480）とツモ 5,755 件（ダブル立直 20、海底 49、一発 683、嶺上 41）で、符と役（裏ドラを除く）が一致し、裏ドラが乗らなければ翻と支払いも一致。ツモの後の 868,681 局面のすべてで、`score_wins` が和了を返すのは、エンジンがツモ和了を示すときと同じ。(2) 延べ 34 万組（和了 8,084。一発 1,812、嶺上 148、海底 200）で一致。(3) 天和・地和も一致し、鳴きの後は付かない |
+| **待ちと聴牌**（2026-12-02）：rulebot・suzume 各 4 人 × 普通の牌山・分割牌山 × 2 対局（368 局）のツモの直前の局面（13 枚）で、`hand_waits` を観測の `waits` と比べる。4 枚使いの待ちは手を作って試す | 16,552 局面で、観測の `waits` から自分で 4 枚持つ牌を除いたものと一致。4 枚使いの単騎待ちだけの手は聴牌でない |
+| **全情報の出来事**（2026-12-02）：arena の対局を切り、本当の隠れた牌と牌譜の手で `record_events="full"` のプレイアウトをする（他家を伏せた場合を含む） | 返った出来事が、伏せないときは元の局と完全に一致し、伏せたときはその席から見える範囲と局面の後が一致。そのまま `moves_after_draw` に渡せる |
+| **エンジンが打ったときの提示との一致**（2026-12-01）：suzume 4 人の東風戦を Rust でエンジンに直接打たせ、応答の窓ごとに聞かれた席の合法手、ツモごとの step・観測・合法手、ツモ和了を記録して、その牌譜を打ち直す（`tests/external.rs`） | `reaction_masks`・`replay_predraw`・`observations_after_draw`・`moves_after_draw`（0.19.5 から）が記録と一致。`serde_json` の値と riichienv の `MjaiEvent` のどちらから読んでも同じ結果 |
 | **`seat_options` の点数**（2026-11-22）：arena の対局を、打牌・立直・鳴き・槓のあらゆる判断で切った 8,733 局面、suzume・`aggression=0.6`・`aggression=-0.7`・`suzume-rla225`・`call_shift=0.3:riichi_shift=0.2` | `basis` が `"model"` の判断（8,134〜8,251 局面）で、点数の最大はすべて `choice`。MLP の判断では合法な手すべてに点数がある。`"riichi_group"` は `aggression` のときだけ（92・113 局面）。arena の対局と `play_out` の結果は、点数を返すようにする前と完全に一致 |
 
-pytest のテスト（`tests/playout/test_playout.py`）は、このうち arena との再現（伏せた場合を含む。嶺上ツモの印も確かめる）、止めたときの観測・イベント列・合法手と、牌譜の打ち直しと、半荘の終わり（1 対局ずつ、普通の牌山と分割牌山）、反応のマスク・ツモの直前・引く牌の差し替え（2 対局ずつ）、合法手と suzume の選択（suzume の対局では、切った判断での `seat_options` の選択が実際に打った手と一致する）、サンプルの種と先頭の指定、返したサンプルの往復と牌の総数、スレッドの数、エラーを小さな対局で確かめます。人の牌譜の確かめは、DS1 の見本をこのリポジトリに入れないので、テストには入れていません。
+pytest のテスト（`tests/playout/test_playout.py`）は、このうち arena との再現（伏せた場合を含む。嶺上ツモの印も確かめる）、止めたときの観測・イベント列・合法手と、牌譜の打ち直しと、半荘の終わり（1 対局ずつ、普通の牌山と分割牌山）、反応のマスク・ツモの直前・引く牌の差し替え・自分の和了の点数・待ち（2 対局ずつ。天和・地和は作った局で）、合法手と suzume の選択（suzume の対局では、切った判断での `seat_options` の選択が実際に打った手と一致する）、サンプルの種と先頭の指定、返したサンプルの往復と牌の総数、スレッドの数、エラーを小さな対局で確かめます。人の牌譜の確かめは、DS1 の見本をこのリポジトリに入れないので、テストには入れていません。
 
 ## 9. 版の分け方
 
@@ -490,3 +538,20 @@ tide の読みの学習と教師作りで、局面の列挙と合法手の判定
 | 3：ツモの前の局面に、引く牌を足した観測（引く牌ごとの合法手と、ツモ和了の点数をエンジンで出すため） | `observations_after_draw`。局のイベントから作る（ツモの前の観測だけでは他家の手牌と山がない）。牌は種類で渡し、まとめて渡せば打ち直しは 1 回。実際には引けない牌も、他家の手牌と入れ替えて作る（tide は席から見えない牌を読みの見込みで列挙する）。和了は裏ドラなしで、裏ドラ表示牌の数を別に返す（tide が裏ドラの期待値を足す） |
 | 4：次に引く人・海底・河底をエンジンが決める関数 | 取り下げ。tide の解析は「この先の鳴きはない」とするので、`drawable_count` だけで決まる（相手 j が引くのは `drawable_count` ≥ j+1、海底は `drawable_count` == j+1、自分の打牌が河底なのは `drawable_count` == 0） |
 
+### 引く牌の差し替えの軽い版（2026-12-02）
+
+tide が区間 0 の教師で `observations_after_draw` を使うと、1 局面あたりの時間が約 27% 増えました。大半は Observation を丸ごと作る部分です。教師が使うのは、引く牌ごとの合法手（立直を含む）とツモ和了の結果だけなので、観測を作らない版を依頼されました（ユーザーの判断で作成）。
+
+| 依頼 | 反映（0.19.5） |
+|---|---|
+| Observation を作らずに、引く牌ごとの合法手とツモ和了の結果だけを返す | `moves_after_draw`。合法手はエンジンの状態から作り、局はログを止めて打ち直す。結果は `observations_after_draw` と同じ（8 節） |
+
+### 自前の判定の置き換え（2026-12-02）
+
+tide は、自分の和了の点数・待ち・聴牌を、PyPI の riichienv 0.4.8 の `HandEvaluator` で計算していました（tide の `agent/value/wins.py`、`core/rv.py`、`core/scoring.py`）。これを yamawake に一本化するための依頼です。
+
+| 依頼 | 反映（0.19.5） |
+|---|---|
+| A（優先）：席の観測から、自分のツモ和了（今のツモ牌）と、牌ごとのロンを点数にする。相手の手や山は使わない。和了にならなければ `None`。裏ドラは入れず、表示牌の数を返す。多数の観測をまとめて渡せる版も | `score_wins`。ダブル立直・一発・嶺上・槍槓・第一巡は観測にないので、その席から見た局の出来事も受け取る。リストでまとめて渡せる |
+| B（任意）：待ちと聴牌。自分で 4 枚持つ牌の待ちは聴牌にしない | `hand_waits`・`is_tenpai` |
+| C（低い）：`play_out` で、打ち切った局の `start_kyoku` からの全情報の出来事を返す（`play_out` の局面でも `observations_after_draw` を使うため） | `record_events="full"` |

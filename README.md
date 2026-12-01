@@ -208,7 +208,7 @@ Python からの利用は以下のように行います。
 ```
 - 他家の手牌や残りの山などの隠れた牌は、サンプル（`samples`）として全部・一部を与えるか、乱数の種で生成します。分割牌山（`split_wall=True`）も使えます。
 - `stop_at="next_draw"`・`"next_decision"` では、局末まで打たずに指定の席の次のツモ・次の判断で止め、その席の観測（riichienv の `Observation`）、その席から見たイベント列、合法手を返します。
-- `replay_decisions(kyokus)` は牌譜の局を打ち直し、判断ごとにその席の観測・イベント列・合法手・牌譜の手を返します。`obs_legal_actions(obs)` は観測だけから合法手を返します。`reaction_masks(kyokus)` は打牌・加槓ごとに各席が反応でできたこと（ロン・ポン・大明槓・チー）を、`observations_after_draw(events, event, tiles)` は 1 つのツモをほかの牌に替えたときの観測・合法手・ツモ和了を返します。Rust からは `yamawake::external` で同じものを呼べます。
+- `replay_decisions(kyokus)` は牌譜の局を打ち直し、判断ごとにその席の観測・イベント列・合法手・牌譜の手を返します。`obs_legal_actions(obs)` は観測だけから合法手を返します。`reaction_masks(kyokus)` は打牌・加槓ごとに各席が反応でできたこと（ロン・ポン・大明槓・チー）を、`observations_after_draw(events, event, tiles)` は 1 つのツモをほかの牌に替えたときの観測・合法手・ツモ和了を返します（観測の要らないときは軽い `moves_after_draw`）。`score_wins(obs, events, tiles)` は席の観測と見えている出来事だけから自分の和了の点数を、`hand_waits(obs)`・`is_tenpai(obs)` は待ちと聴牌を返します。Rust からは `yamawake::external` で同じものを呼べます。
 - 局面とサンプルの形、戻り値などの詳細は [`docs/play_out_spec.md`](docs/play_out_spec.md) を参照。
 
 ## 自作のプレイヤーとの対局

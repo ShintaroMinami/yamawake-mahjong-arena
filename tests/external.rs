@@ -1,13 +1,15 @@
 //! The Rust entry (`yamawake::external`), used as another crate uses it: it gives the Python player's recorded
 //! answers (`tests/external/choose_cases.json`, from `choose_cases.py`), its riichi tile is the discard a seat plays
 //! after the declaration, `legal_moves` lists a decision's moves, and one bot serves many threads. A logged kyoku
-//! replays as it was played (`reaction_masks`, `replay_predraw`, `observations_after_draw`).
+//! replays as it was played (`reaction_masks`, `replay_predraw`, `observations_after_draw`, `moves_after_draw`), and
+//! `score_wins` scores a seat's wins as the engine does.
 
 use std::collections::HashMap;
 
 use yamawake::external::{
-    CHI, Choice, DAIMINKAN, PON, RON, Suzume, SuzumeSeat, legal_moves, observation_from_base64, observations_after_draw,
-    observations_after_draw_mjai, reaction_masks, reaction_masks_mjai, replay_predraw, replay_predraw_mjai,
+    CHI, Choice, DAIMINKAN, PON, RON, Suzume, SuzumeSeat, legal_moves, moves_after_draw, moves_after_draw_mjai,
+    observation_from_base64, observations_after_draw, observations_after_draw_mjai, reaction_masks, reaction_masks_mjai,
+    replay_predraw, replay_predraw_mjai, score_wins,
 };
 use yamawake::riichienv_core::action::{Action, ActionType, Phase};
 use yamawake::riichienv_core::replay::MjaiEvent;
@@ -367,6 +369,10 @@ fn logged_kyokus_replay_as_they_were_played() {
                 assert_eq!(x.obs.new_events(), d.view, "{at}");
                 assert_eq!(x.legal.iter().map(|m| m.mjai.clone()).collect::<Vec<_>>(), d.legal, "{at}");
                 assert_eq!(x.tsumo.is_some(), d.legal.iter().any(|m| m["type"] == "hora"), "{at}");
+                for m in [moves_after_draw(evs, a.event, &[a.pai.as_str()]).unwrap(),
+                          moves_after_draw_mjai(&parsed, a.event, &[a.pai.as_str()]).unwrap()] {
+                    assert_eq!((&m[0].pai, &m[0].legal, &m[0].tsumo), (&x.pai, &x.legal, &x.tsumo), "{at}");
+                }
                 if let Some(hora) = &d.won {
                     let w = x.tsumo.as_ref().unwrap();
                     let yaku: Vec<u32> = serde_json::from_value(hora["yaku"].clone()).unwrap();
@@ -386,4 +392,83 @@ fn logged_kyokus_replay_as_they_were_played() {
         }
     }
     assert!(n_windows >= 100 && n_draws >= 500 && n_wins >= 2, "{n_windows} windows, {n_draws} draws, {n_wins} wins");
+}
+
+/// A tile id's mjai name.
+fn mjai(t: u8) -> String {
+    match t {
+        16 => "5mr".into(),
+        52 => "5pr".into(),
+        88 => "5sr".into(),
+        _ if t >= 108 => ["E", "S", "W", "N", "P", "F", "C"][usize::from(t / 4 - 27)].into(),
+        _ => format!("{}{}", t / 4 % 9 + 1, ["m", "p", "s"][usize::from(t / 36)]),
+    }
+}
+
+/// Every ron and tsumo the engine offered while suzume played, won on a copy of the game: `score_wins`, from the
+/// seat's observation and view alone, gives the engine's win (its ura dora aside), and at every draw a win exactly
+/// when the engine offers the tsumo.
+#[test]
+fn score_wins_is_the_engines_win() {
+    let bot = Suzume::from_spec("suzume").unwrap();
+    let (mut rons, mut tsumos, mut draws) = (0, 0, 0);
+    for seed in 0..3 {
+        let mut st = GameState::new(1, false, Some(seed), 0, GameRule::default_tenhou());
+        while !st.is_done {
+            let events = kyoku_events(&st);
+            let actors = match st.phase {
+                Phase::WaitAct => vec![st.current_player],
+                Phase::WaitResponse => st.active_players.clone(),
+            };
+            let mut acts = HashMap::new();
+            for &p in &actors {
+                let s = usize::from(p);
+                st.player_event_counts[s] = st.kyoku_start_event_counts[s];
+                let obs = st.get_observation(p);
+                let view: Vec<Value> = obs.new_events().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+                let legal = obs.legal_actions_method();
+                let offered = legal.iter().find(|a| matches!(a.action_type, ActionType::Ron | ActionType::Tsumo));
+                if st.phase == Phase::WaitAct && let Some(d) = st.drawn_tile {
+                    let w = score_wins(&obs, &view, &[mjai(d).as_str()], true).unwrap();
+                    assert_eq!(w[0].is_some(), offered.is_some(), "seed {seed}: tsumo of {} offered {offered:?}", mjai(d));
+                    draws += 1;
+                }
+                if let Some(a) = offered {
+                    let tsumo = a.action_type == ActionType::Tsumo;
+                    let mut c = st.clone();
+                    c.defer_next_round = true; // the win stays in place, the next kyoku not dealt
+                    let mut win = HashMap::from([(p, a.clone())]);
+                    for &q in actors.iter().filter(|&&q| q != p) {
+                        win.insert(q, Action::new(ActionType::Pass, None, vec![], Some(q)));
+                    }
+                    c.step(&win);
+                    let e = &c.win_results[&p];
+                    let mut eyaku = e.yaku.clone();
+                    eyaku.sort_unstable();
+                    let w = score_wins(&obs, &view, &[mjai(a.tile.unwrap()).as_str()], tsumo).unwrap()[0].clone().unwrap();
+                    let at = format!("seed {seed}: {} of seat {p} on {}", if tsumo { "tsumo" } else { "ron" }, mjai(a.tile.unwrap()));
+                    assert_eq!((w.fu, &w.yaku), (e.fu, &eyaku.iter().copied().filter(|&y| y != 33).collect()), "{at}");
+                    if eyaku.contains(&33) {
+                        assert!(w.han < e.han, "{at}");
+                    } else {
+                        let delta: Vec<i32> = (0..4).map(|i| c.players[i].score - st.players[i].score).collect();
+                        let pay: Vec<i32> = (0..4u8)
+                            .map(|i| match (tsumo, i == p) {
+                                (_, true) => delta[usize::from(i)],
+                                (false, false) => if Some(i) == st.last_discard.map(|x| x.0) { -(w.ron as i32) } else { 0 },
+                                (true, false) => -((if i == st.oya { w.tsumo_oya } else { w.tsumo_ko }) as i32),
+                            })
+                            .collect();
+                        assert_eq!((w.han, &pay), (e.han, &delta), "{at}");
+                    }
+                    assert_eq!(w.ura_indicators, if st.players[s].riichi_declared { st.wall.dora_indicators.len() } else { 0 });
+                    if tsumo { tsumos += 1 } else { rons += 1 }
+                }
+                acts.insert(p, bot.choose(&obs, &events).unwrap().action);
+            }
+            st.step(&acts);
+            assert!(st.last_error.is_none(), "seed {seed}: {:?}", st.last_error);
+        }
+    }
+    assert!(rons >= 3 && tsumos >= 3 && draws >= 500, "{rons} rons, {tsumos} tsumos, {draws} draws");
 }

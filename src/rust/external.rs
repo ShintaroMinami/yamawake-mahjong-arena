@@ -12,7 +12,10 @@
 //! replayed on the engine as the Python `replay_decisions` replays it: [`reaction_masks`] gives, per discard and
 //! kakan, what each seat could do in response (no observation built); [`replay_predraw`] each draw as its seat saw
 //! the kyoku right before it; [`observations_after_draw`] the seat's view after one draw had it drawn other tiles,
-//! with each one's legal moves and tsumo win.
+//! with each one's legal moves and tsumo win ([`moves_after_draw`]: the moves and the win alone, lighter).
+//!
+//! From a seat's observation and its view of the kyoku alone: [`score_wins`] scores its tsumo or its rons as the
+//! engine does (without ura dora), [`hand_waits`] / [`is_tenpai`] give its waits.
 //!
 //! The crate re-exports the riichienv-core fork it is built on ([`crate::riichienv_core`]) and `serde_json`, so a
 //! caller's `Observation` and mjai events are the types these functions take.
@@ -40,6 +43,7 @@ use riichienv_core::replay::MjaiEvent;
 use serde_json::{Value, json};
 
 pub use crate::playout::{CHI, DAIMINKAN, PON, PreDraw, RON, TsumoWin};
+pub use crate::wins::WinScore;
 use crate::playout::Logged;
 
 use crate::arena::Limits;
@@ -329,6 +333,49 @@ pub fn observations_after_draw_mjai(kyoku_events: &[MjaiEvent], event: usize, ti
     after_draw(&Logged::from_mjai(kyoku_events)?, event, tiles)
 }
 
+/// One redone draw's legal moves and tsumo win, without the observation ([`moves_after_draw`]).
+#[derive(Clone, Debug)]
+pub struct MovesAfterDraw {
+    /// The tile drawn (mjai).
+    pub pai: String,
+    /// The seat's legal moves ([`legal_moves`] of its observation then).
+    pub legal: Vec<Move>,
+    /// As [`AfterDraw::tsumo`].
+    pub tsumo: Option<TsumoWin>,
+}
+
+/// [`observations_after_draw`] without the observation: per tile the seat's legal moves and its tsumo win, the same as
+/// there (the moves are taken from the engine's state, not from an observation, and the engine runs without its mjai
+/// log, so a call costs less).
+///
+/// # Errors
+/// As [`observations_after_draw`].
+pub fn moves_after_draw(kyoku_events: &[Value], event: usize, tiles: &[&str]) -> Result<Vec<MovesAfterDraw>, String> {
+    moves_after(&Logged::from_values(kyoku_events)?, event, tiles)
+}
+
+/// [`moves_after_draw`] on riichienv's parsed events.
+///
+/// # Errors
+/// As [`observations_after_draw`].
+pub fn moves_after_draw_mjai(kyoku_events: &[MjaiEvent], event: usize, tiles: &[&str])
+        -> Result<Vec<MovesAfterDraw>, String> {
+    moves_after(&Logged::from_mjai(kyoku_events)?, event, tiles)
+}
+
+fn moves_after(k: &Logged, event: usize, tiles: &[&str]) -> Result<Vec<MovesAfterDraw>, String> {
+    let out = crate::playout::moves_after_draw(k, event, tiles)?;
+    Ok(tiles
+        .iter()
+        .zip(out)
+        .map(|(t, (legal, tsumo))| MovesAfterDraw {
+            pai: t.to_string(),
+            legal: legal.into_iter().map(|(mjai, action, riichi)| Move { mjai, action, riichi }).collect(),
+            tsumo,
+        })
+        .collect())
+}
+
 fn after_draw(k: &Logged, event: usize, tiles: &[&str]) -> Result<Vec<AfterDraw>, String> {
     let out = crate::playout::observations_after_draw(k, event, tiles)?;
     Ok(tiles
@@ -336,6 +383,41 @@ fn after_draw(k: &Logged, event: usize, tiles: &[&str]) -> Result<Vec<AfterDraw>
         .zip(out)
         .map(|(t, (obs, tsumo))| AfterDraw { pai: t.to_string(), legal: legal_moves(&obs), obs, tsumo })
         .collect())
+}
+
+/// The seat's own wins, scored as the engine scores them (Tenhou's rule) without ura dora: with `tsumo`, its tsumo on
+/// the drawn tile (`tiles` naming it, the hand holding it); else a ron on each of `tiles` (mjai kinds, a red five as
+/// `"5mr"`; the hand without it). `None` for a tile that does not complete the hand with a yaku.
+///
+/// Only what the seat sees is read: its hand and melds, riichi, the dora indicators, the winds, honba and riichi
+/// sticks and the live wall left (`drawable_count`, for haitei / houtei) from `obs`; double riichi, ippatsu, rinshan,
+/// chankan and the first turn (tenhou / chiihou) from `kyoku_events`, the seat's view of the kyoku from its
+/// `start_kyoku` (an observation does not carry them; full-information events serve as well). The honba go to the
+/// seat (as to the first of several ron winners); furiten is not checked and pao not applied.
+///
+/// # Errors
+/// A hand of the wrong size for the win (13 tiles for a ron, 14 for a tsumo, melds counted as 3), a tile that is not
+/// one, a tsumo tile that is not the drawn tile.
+pub fn score_wins(obs: &Observation, kyoku_events: &[Value], tiles: &[&str], tsumo: bool)
+        -> Result<Vec<Option<WinScore>>, String> {
+    crate::wins::score_wins(obs, kyoku_events, tiles, tsumo)
+}
+
+/// The tile types (0..34, riichienv's) the seat's 13 tiles wait on, a type it holds all four of (in its hand and
+/// melds) left out: a wait only on such tiles is no wait.
+///
+/// # Errors
+/// A hand that is not 13 tiles (melds counted as 3).
+pub fn hand_waits(obs: &Observation) -> Result<Vec<u8>, String> {
+    crate::wins::hand_waits(obs)
+}
+
+/// Whether the seat's 13 tiles are tenpai: [`hand_waits`] is not empty.
+///
+/// # Errors
+/// As [`hand_waits`].
+pub fn is_tenpai(obs: &Observation) -> Result<bool, String> {
+    Ok(!hand_waits(obs)?.is_empty())
 }
 
 /// The live wall at a kyoku's start (riichienv's `drawable_count` then).

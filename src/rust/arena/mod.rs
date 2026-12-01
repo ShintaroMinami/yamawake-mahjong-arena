@@ -705,7 +705,7 @@ impl LockstepLoop {
         if !slot.finished() {
             return Ok(None);
         }
-        let mut out = crate::playout::kyoku_result(&slot.state, &slot.events_now()?, b.k0, &b.scores0, events);
+        let mut out = crate::playout::kyoku_result(&slot.state, &slot.events_now()?, b.k0, &b.scores0, events.then_some(b.k0));
         let mut consume = b.action.consume_tiles.clone();
         consume.sort_unstable();
         out["parent"] = json!(b.parent);

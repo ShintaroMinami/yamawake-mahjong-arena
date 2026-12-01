@@ -8,8 +8,9 @@ from collections import Counter
 
 import pytest
 
-from yamawake import (build_agent, legal_actions, lineup, obs_legal_actions, observations_after_draw, play_out,
-                      reaction_masks, replay_decisions, run_match, seat_options)
+from yamawake import (build_agent, hand_waits, is_tenpai, legal_actions, lineup, moves_after_draw, obs_legal_actions,
+                      observations_after_draw, play_out, reaction_masks, replay_decisions, run_match, score_wins,
+                      seat_options)
 
 
 def _kyokus(out):
@@ -135,6 +136,20 @@ def test_a_cut_game_plays_on_as_it_did(games):
         assert [i for i, e in enumerate(r["events"]) if e.get("rinshan")] == \
                [i - j for i in range(j, len(ev)) if ev[i]["type"] == "tsumo" and _rinshan(ev, i)]
         assert r["forced"] == 1 and r["end"] == ("hora" if any(e["type"] == "hora" for e in ev[j:]) else "ryukyoku")
+    # record_events="full": the kyoku from its start_kyoku, full information (the hidden tiles as the sample laid them
+    # out: what the seat sees is the log's), ready for observations_after_draw.
+    full = play_out(positions, bot, split_wall=split, record_events="full")
+    redone = 0
+    for k, ((ev, j), r) in enumerate(zip(cases, full)):
+        got = [{x: v for x, v in e.items() if x != "rinshan"} for e in r[0][0]["events"]]
+        seat = positions[k]["seat"]
+        assert got[j:] == ev[j:] and (got == ev if k % 2 == 0 else _masked(got, seat)[0] == _masked(ev, seat)[0])
+        i = next((i for i in range(j, len(got)) if got[i]["type"] == "tsumo"), None)
+        if i is not None and redone < 3:
+            assert moves_after_draw(r[0][0]["events"], i, [got[i]["pai"]])[0]["pai"] == got[i]["pai"]
+            redone += 1
+    with pytest.raises(ValueError, match="record_events"):
+        play_out(positions[:1], bot, record_events="all")
 
 
 def test_the_logged_move_is_legal_and_suzume_chooses_it(games):
@@ -612,7 +627,7 @@ def test_predraw_is_the_draw_taken_back(games):
 def test_a_draw_redone_with_other_tiles(games):
     """observations_after_draw: the logged tile gives the seat's decision after the draw; every tile the seat does not
     see comes as the drawn tile (from another hand when the wall holds none), a tile it sees every copy of is refused;
-    a tsumo win is the logged one less its ura dora."""
+    a tsumo win is the logged one less its ura dora. moves_after_draw gives the same moves and wins."""
     _, _, ks = games
     names = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + list("ESWNPFC")
     name = lambda x: x if isinstance(x, str) else names[x]  # noqa: E731
@@ -624,6 +639,8 @@ def test_a_draw_redone_with_other_tiles(games):
         tiles = [t for t in full if seen[t] < full[t]]
         out = observations_after_draw(ks[k], q["event"], [q["pai"]] + tiles)
         assert _by_kind(out[0]["obs"]) == _by_kind(d["obs"]) and out[0]["legal"] == d["legal"]
+        assert moves_after_draw(ks[k], q["event"], [q["pai"]] + tiles) == [{x: o[x] for x in ("pai", "legal", "tsumo")}
+                                                                            for o in out]
         for t, o in zip(tiles, out[1:]):
             assert name(_by_kind(o["obs"])["drawn_tile"]) == t == o["pai"]
             assert (o["tsumo"] is not None) == any(m["type"] == "hora" for m in o["legal"])
@@ -643,3 +660,99 @@ def test_a_draw_redone_with_other_tiles(games):
         observations_after_draw(ks[0], next(i for i, e in enumerate(ks[0]) if e["type"] == "dahai"), ["1m"])
     with pytest.raises(ValueError, match="bad mjai tile"):
         observations_after_draw(ks[0], draws[0][1]["event"], ["0m"])
+    with pytest.raises(ValueError, match="bad mjai tile"):
+        moves_after_draw(ks[0], draws[0][1]["event"], ["0m"])
+
+
+def test_score_wins_are_the_engine_s(games):
+    """score_wins from the seat's observation and view alone: the logged rons (less their ura dora), the tsumo the
+    engine scores at a redone draw (observations_after_draw), None where the engine offers no tsumo; its errors."""
+    import base64
+    _, _, ks = games
+    rs = replay_decisions(ks, kinds=["react", "predraw"])
+    n_ron = 0
+    for k, r in enumerate(rs):
+        for d in r["decisions"]:
+            hora = next((e for e in ks[k] if e["type"] == "hora" and e["actor"] == d["seat"]), None)
+            if d["kind"] != "react" or d["move"]["type"] != "hora" or hora is None:
+                continue
+            w = score_wins(d["obs"], d["seat_events"], [ks[k][d["event"]]["pai"]])[0]
+            assert (w["fu"], w["yaku"]) == (hora["fu"], [y for y in hora["yaku"] if y != 33])
+            if 33 not in hora["yaku"]:
+                assert (w["han"], -w["ron"]) == (hora["han"], hora["deltas"][hora["target"]])
+            n_ron += 1
+    names = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + list("ESWNPFC")
+    draws = [(k, q) for k, r in enumerate(rs) for q in r["decisions"] if q["kind"] == "predraw"]
+    n_tsumo = 0
+    for k, q in random.Random(2).sample(draws, 12):
+        hand = [x if isinstance(x, str) else names[x] for x in _by_kind(q["obs"])["hands"][q["seat"]]]
+        seen = _visible(q["seat_events"]) + Counter(hand)
+        tiles = [t for t in _full_set() if seen[t] < _full_set()[t]]
+        outs = observations_after_draw(ks[k], q["event"], tiles)
+        views = [json.loads(base64.b64decode(o["obs"]))["events"] for o in outs]
+        for o, w in zip(outs, score_wins([o["obs"] for o in outs], views, [[t] for t in tiles], True)):
+            e = o["tsumo"]
+            assert (w[0] is None) == (e is None)
+            if e:
+                assert {x: w[0][x] for x in ("han", "fu", "yaku", "yakuman", "ura_indicators")} == \
+                    {x: e[x] for x in ("han", "fu", "yaku", "yakuman", "ura_indicators")}
+                n_tsumo += 1
+    assert n_ron and n_tsumo
+    k, q = draws[0]
+    with pytest.raises(ValueError, match="holds 13 tiles"):
+        score_wins(q["obs"], q["seat_events"], ["1m"], tsumo=True)
+    after = observations_after_draw(ks[k], q["event"], [q["pai"]])[0]["obs"]
+    other = next(t for t in ("E", "C", "1m", "9s") if t != q["pai"])
+    with pytest.raises(ValueError, match="drawn tile"):
+        score_wins(after, q["seat_events"] + [ks[k][q["event"]]], [other], tsumo=True)
+    with pytest.raises(ValueError, match="bad mjai tile"):
+        score_wins(q["obs"], q["seat_events"], ["0m"])
+
+
+def test_hand_waits_leave_out_a_tile_held_four_times(games):
+    """hand_waits / is_tenpai: the engine's waits of the 13 tiles (each predraw view), but a wait on a tile the seat
+    holds all four of is none."""
+    import base64
+    _, _, ks = games
+    pre = [q for r in replay_decisions(ks[:6], kinds=["predraw"]) for q in r["decisions"]]
+    names = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + list("ESWNPFC")
+    for q, w, t in zip(pre, hand_waits([q["obs"] for q in pre]), is_tenpai([q["obs"] for q in pre])):
+        o = json.loads(base64.b64decode(q["obs"]))
+        held = Counter(x // 4 for x in o["hands"][q["seat"]] + [y for m in o["melds"][q["seat"]] for y in m["tiles"]])
+        assert w == [names[x] for x in o["waits"] if held[x] < 4] and t == bool(w)
+    o = json.loads(base64.b64decode(next(q["obs"] for q in pre if not _by_kind(q["obs"])["melds"][q["seat"]])))
+    seat = o["player_id"]
+    for hand, waits in (([0, 1, 2, 3], []), ([0, 1, 2, 32], ["9m"])):   # 1111m: a wait on 1m alone is none
+        o["hands"][seat] = hand + [40, 44, 48, 53, 56, 60, 96, 100, 104]  # 234p 567p 789s
+        b64 = base64.b64encode(json.dumps(o).encode()).decode()
+        assert (hand_waits(b64), is_tenpai(b64)) == (waits, bool(waits))
+    with pytest.raises(ValueError, match="13"):
+        hand_waits(observations_after_draw(ks[0], pre[0]["event"], [pre[0]["pai"]])[0]["obs"])
+
+
+def test_score_wins_on_the_first_turn():
+    """Tenhou and chiihou (a win on the first draw, no call before it) as the engine scores them at a redone draw;
+    a call before the draw ends the first turn."""
+    import base64
+    hands = [["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "1p", "2p", "3p", "4p"],      # dealer: waits 4p
+             ["1s", "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s", "E", "E", "S", "S"],          # waits E / S
+             ["1m", "2m", "3m", "5p", "6p", "7p", "W", "W", "W", "N", "N", "P", "P"],
+             ["9m", "9m", "9p", "9p", "1s", "1s", "F", "F", "C", "C", "6m", "7m", "8m"]]
+    start = {"type": "start_kyoku", "bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0, "oya": 0,
+             "scores": [25000] * 4, "dora_marker": "2s", "tehais": hands}
+    cases = [([start, {"type": "tsumo", "actor": 0, "pai": "4p"}], 1, "4p", 35),
+             ([start, {"type": "tsumo", "actor": 0, "pai": "C"}, {"type": "dahai", "actor": 0, "pai": "C",
+                                                                   "tsumogiri": True},
+               {"type": "tsumo", "actor": 1, "pai": "E"}], 3, "E", 36),
+             ([start, {"type": "tsumo", "actor": 0, "pai": "P"}, {"type": "dahai", "actor": 0, "pai": "P",
+                                                                   "tsumogiri": True},
+               {"type": "pon", "actor": 2, "target": 0, "pai": "P", "consumed": ["P", "P"]},
+               {"type": "dahai", "actor": 2, "pai": "1m", "tsumogiri": False},
+               {"type": "tsumo", "actor": 3, "pai": "S"}, {"type": "dahai", "actor": 3, "pai": "S", "tsumogiri": True},
+               {"type": "tsumo", "actor": 0, "pai": "4p"}], 7, "4p", None)]
+    for events, i, pai, yakuman in cases:
+        o = observations_after_draw(events, i, [pai])[0]
+        w = score_wins(o["obs"], json.loads(base64.b64decode(o["obs"]))["events"], [pai], tsumo=True)[0]
+        assert {x: w[x] for x in ("han", "fu", "yaku", "yakuman")} == \
+            {x: o["tsumo"][x] for x in ("han", "fu", "yaku", "yakuman")}
+        assert (yakuman in w["yaku"]) if yakuman else not ({35, 36} & set(w["yaku"]))

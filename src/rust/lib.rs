@@ -7,6 +7,7 @@
 //!   rules (the frame);
 //! - `playout`: a kyoku played out by in-loop bots from a position in its
 //!   middle (`docs/play_out_spec.md`);
+//! - `wins`: a seat's own wins and waits from what it sees;
 //! - `eval`: hand evaluation the bots share (the single-player DP, its
 //!   scoring, shanten; on riichienv-core, the fork in `src/engine/`).
 //!
@@ -31,6 +32,7 @@ pub(crate) mod arena;
 pub(crate) mod rulebot;
 pub(crate) mod suzume;
 pub(crate) mod playout;
+pub(crate) mod wins;
 pub mod external;
 #[cfg(feature = "extension-module")]
 mod py;
