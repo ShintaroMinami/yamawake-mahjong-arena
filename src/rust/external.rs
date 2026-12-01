@@ -8,6 +8,12 @@
 //!
 //! [`legal_moves`] lists an observation's legal moves in the same form without a decision.
 //!
+//! A logged kyoku (full-information mjai events, as `serde_json` values or riichienv's parsed [`MjaiEvent`]s) is
+//! replayed on the engine as the Python `replay_decisions` replays it: [`reaction_masks`] gives, per discard and
+//! kakan, what each seat could do in response (no observation built); [`replay_predraw`] each draw as its seat saw
+//! the kyoku right before it; [`observations_after_draw`] the seat's view after one draw had it drawn other tiles,
+//! with each one's legal moves and tsumo win.
+//!
 //! The crate re-exports the riichienv-core fork it is built on ([`crate::riichienv_core`]) and `serde_json`, so a
 //! caller's `Observation` and mjai events are the types these functions take.
 //!
@@ -30,7 +36,11 @@ use std::cell::RefCell;
 
 use riichienv_core::action::Action;
 use riichienv_core::observation::Observation;
+use riichienv_core::replay::MjaiEvent;
 use serde_json::{Value, json};
+
+pub use crate::playout::{CHI, DAIMINKAN, PON, PreDraw, RON, TsumoWin};
+use crate::playout::Logged;
 
 use crate::arena::Limits;
 use crate::suzume::SeatMemo;
@@ -241,6 +251,91 @@ pub fn legal_moves(obs: &Observation) -> Vec<Move> {
         .into_iter()
         .map(|(mjai, action, riichi)| Move { mjai, action, riichi })
         .collect()
+}
+
+/// Per discard and kakan of a logged kyoku, in event order, its index in `kyoku_events` and what each seat could do
+/// in response: the [`RON`] / [`PON`] / [`DAIMINKAN`] / [`CHI`] bits of its legal actions there, 0 for a seat not
+/// asked (and every seat when nobody is). The seats and actions are those the Python `replay_decisions` gives as
+/// `react` decisions, the response to the last discard included (houtei, sanchaho); an ankan comes in only when a
+/// seat may rob it (kokushi, off under Tenhou's rule). The engine runs without its mjai log, building no observation.
+///
+/// `kyoku_events`: the kyoku's full-information mjai events from its `start_kyoku` (anything before it skipped) to
+/// its end or cut before it (`end_kyoku` and anything after it ignored).
+///
+/// # Errors
+/// Events that do not replay (a hidden tile, a move the engine does not allow, a win it does not offer).
+pub fn reaction_masks(kyoku_events: &[Value]) -> Result<Vec<(usize, [u8; 4])>, String> {
+    crate::playout::reaction_masks(&Logged::from_values(kyoku_events)?)
+}
+
+/// [`reaction_masks`] on riichienv's parsed events.
+///
+/// # Errors
+/// As [`reaction_masks`].
+pub fn reaction_masks_mjai(kyoku_events: &[MjaiEvent]) -> Result<Vec<(usize, [u8; 4])>, String> {
+    crate::playout::reaction_masks(&Logged::from_mjai(kyoku_events)?)
+}
+
+/// Every draw of a logged kyoku (`kyoku_events` as for [`reaction_masks`]), rinshan draws and those of a seat in
+/// riichi included, with the seat's view right before it ([`PreDraw`]): the Python `replay_decisions`'s `predraw`
+/// decisions.
+///
+/// # Errors
+/// As [`reaction_masks`].
+pub fn replay_predraw(kyoku_events: &[Value]) -> Result<Vec<PreDraw>, String> {
+    crate::playout::replay_predraw(&Logged::from_values(kyoku_events)?)
+}
+
+/// [`replay_predraw`] on riichienv's parsed events.
+///
+/// # Errors
+/// As [`reaction_masks`].
+pub fn replay_predraw_mjai(kyoku_events: &[MjaiEvent]) -> Result<Vec<PreDraw>, String> {
+    crate::playout::replay_predraw(&Logged::from_mjai(kyoku_events)?)
+}
+
+/// The seat's view right after one draw of a logged kyoku, had it drawn another tile ([`observations_after_draw`]).
+#[derive(Clone, Debug)]
+pub struct AfterDraw {
+    /// The tile drawn (mjai).
+    pub pai: String,
+    /// The seat's observation then (its events the seat's view of the kyoku from `start_kyoku`).
+    pub obs: Observation,
+    /// Its legal moves ([`legal_moves`]).
+    pub legal: Vec<Move>,
+    /// The tsumo win, when one is legal: scored by the engine without ura dora (dora, red fives and the
+    /// situational yaku such as ippatsu, rinshan and haitei as the engine has them).
+    pub tsumo: Option<TsumoWin>,
+}
+
+/// The seat's view right after the draw `kyoku_events[event]` (a `tsumo`, rinshan or not), had it drawn each of
+/// `tiles` (mjai kinds, a red five as `"5mr"`) instead. The kyoku is replayed once, to that draw. A tile the wall
+/// does not hold is taken from another seat's hand: the seat's legal moves and its win do not depend on the other
+/// hands. A tile the seat sees every copy of is an error.
+///
+/// # Errors
+/// As [`reaction_masks`]; `event` not a draw of the kyoku; a tile that is not one, or all of whose copies the seat
+/// sees.
+pub fn observations_after_draw(kyoku_events: &[Value], event: usize, tiles: &[&str]) -> Result<Vec<AfterDraw>, String> {
+    after_draw(&Logged::from_values(kyoku_events)?, event, tiles)
+}
+
+/// [`observations_after_draw`] on riichienv's parsed events.
+///
+/// # Errors
+/// As [`observations_after_draw`].
+pub fn observations_after_draw_mjai(kyoku_events: &[MjaiEvent], event: usize, tiles: &[&str])
+        -> Result<Vec<AfterDraw>, String> {
+    after_draw(&Logged::from_mjai(kyoku_events)?, event, tiles)
+}
+
+fn after_draw(k: &Logged, event: usize, tiles: &[&str]) -> Result<Vec<AfterDraw>, String> {
+    let out = crate::playout::observations_after_draw(k, event, tiles)?;
+    Ok(tiles
+        .iter()
+        .zip(out)
+        .map(|(t, (obs, tsumo))| AfterDraw { pai: t.to_string(), legal: legal_moves(&obs), obs, tsumo })
+        .collect())
 }
 
 /// The live wall at a kyoku's start (riichienv's `drawable_count` then).

@@ -261,6 +261,9 @@ run in parallel inside Rust.
   as the seat saw them and its legal moves.
 - `replay_decisions(kyokus)` replays logged kyokus and returns each decision as its seat saw it (observation, events,
   legal moves, the logged move); `obs_legal_actions(obs)` gives the legal moves of an observation alone.
+  `reaction_masks(kyokus)` gives, per discard and kakan, what each seat could do in response (ron, pon, daiminkan,
+  chi); `observations_after_draw(events, event, tiles)` redoes one draw with other tiles (observation, legal moves,
+  tsumo win). Rust callers reach the same through `yamawake::external`.
 - The forms of positions and samples, the return values and other details: [`docs/play_out_spec.md`](docs/play_out_spec.md)
   (Japanese).
 

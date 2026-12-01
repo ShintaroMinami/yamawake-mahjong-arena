@@ -17,10 +17,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from yamawake._core import observation_legal, playout_legal, playout_play_out, playout_replay, playout_seat_options
+from yamawake._core import (observation_legal, playout_after_draw, playout_legal, playout_play_out,
+                            playout_reaction_masks, playout_replay, playout_seat_options)
 from yamawake.agents import IN_LOOP_LANES, build_agent
 
-__all__ = ["legal_actions", "obs_legal_actions", "play_out", "replay_decisions", "seat_options"]
+__all__ = ["legal_actions", "obs_legal_actions", "observations_after_draw", "play_out", "reaction_masks",
+           "replay_decisions", "seat_options"]
 
 
 def _bot(spec: str) -> tuple[str, dict]:
@@ -161,9 +163,10 @@ def replay_decisions(kyokus: list[list], kinds: list[str] | None = None, min_liv
     Args:
         kyokus: Per kyoku its full-information mjai events (dicts or JSON lines) from `start_kyoku` to its end, as
             `Records.kyoku_events(k)` gives them (`end_kyoku` and anything after it are ignored).
-        kinds: The decisions to keep by kind (`None`: all): `"draw"` (the seat's own turn after a draw, a rinshan
-            draw included), `"call"` (the discard after its chi / pon), `"react"` (a response to another seat's
-            discard or kan, every seat asked).
+        kinds: The decisions to keep by kind (`None`: every decision, not `"predraw"`): `"draw"` (the seat's own turn
+            after a draw, a rinshan draw included), `"call"` (the discard after its chi / pon), `"react"` (a response
+            to another seat's discard or kan, every seat asked), `"predraw"` (each draw, a seat in riichi's included,
+            as its seat saw the kyoku right before it: not a decision, kept only when named).
         min_live: Keep the decisions with at least this many live tiles left (`live`).
         max_live: Keep the decisions with at most this many live tiles left.
         threads: Threads to use (`None`: every core).
@@ -179,7 +182,10 @@ def replay_decisions(kyokus: list[list], kinds: list[str] | None = None, min_liv
         to a discard or kan), `obs` (the seat's riichienv `Observation` as `serialize_to_base64()`, its events the seat's view of
         the kyoku from `start_kyoku`), `seat_events` (those events as dicts), `legal` (`legal_actions`'s forms),
         `move` (the logged move, as its entry of `legal`; a riichi with its discard, a pass `none`), `move_index`
-        and `live`. The discard after a riichi declaration is part of the reach move, not a decision.
+        and `live`. The discard after a riichi declaration is part of the reach move, not a decision. A `predraw`
+        entry has `seat`, `kind`, `event` (its `tsumo`'s index), `step` (that of the seat's decision after the
+        draw), `obs` (the seat's 13 tiles, its view of the kyoku up to the draw, no legal actions), `seat_events`,
+        `live` (the live wall before the draw), `rinshan` and `pai` (the tile drawn).
     """
     if on_error not in ("raise", "record", "partial"):
         raise ValueError(f"on_error is 'raise', 'record' or 'partial', got {on_error!r}")
@@ -196,3 +202,48 @@ def replay_decisions(kyokus: list[list], kinds: list[str] | None = None, min_liv
             d["seat_events"] = views[d["seat"]][:d.pop("n_events")]
     return out
 
+
+
+def reaction_masks(kyokus: list[list], threads: int | None = None) -> list[list[tuple[int, list[int]]]]:
+    """What each seat could do in response to each discard and kakan of logged kyokus.
+
+    Args:
+        kyokus: Per kyoku its full-information mjai events (dicts or JSON lines), as `replay_decisions` takes them.
+        threads: Threads to use (`None`: every core).
+
+    Returns:
+        Per kyoku, per discard and kakan in event order, `(event, masks)`: its index in the kyoku's events and per
+        seat the bits of its legal responses there (ron 1, pon 2, daiminkan 4, chi 8; 0 for a seat not asked): the
+        seats and actions `replay_decisions` gives as `react` decisions. No observation is built.
+
+    Raises:
+        ValueError: A kyoku that does not replay (naming it).
+    """
+    ks = [[json.loads(e) if isinstance(e, str) else e for e in k] for k in kyokus]
+    out = json.loads(playout_reaction_masks(json.dumps(ks), threads))
+    for i, k in enumerate(out):
+        if "error" in k:
+            raise ValueError(f"kyoku {i}: {k['error']}")
+    return [[(e, m) for e, m in k["masks"]] for k in out]
+
+
+def observations_after_draw(events: list, event: int, tiles: list[str]) -> list[dict]:
+    """A seat's view right after one draw of a logged kyoku, had it drawn other tiles.
+
+    Args:
+        events: The kyoku's full-information mjai events (dicts or JSON lines), as `replay_decisions` takes them.
+        event: The index in `events` of the draw (a `tsumo`, rinshan or not).
+        tiles: The tiles to draw instead, as mjai kinds (a red five as `"5mr"`). A tile the wall does not hold is
+            taken from another seat's hand (the seat's legal moves and its win do not depend on the other hands).
+
+    Returns:
+        Per tile `{"pai", "obs", "legal", "tsumo"}`: the seat's observation then (`serialize_to_base64()`, its events
+        the seat's view of the kyoku from `start_kyoku`), its legal moves (`legal_actions`'s forms) and, when a tsumo
+        is legal, the win scored by the engine without ura dora: `han`, `fu`, `yaku` (riichienv's ids), `yakuman`,
+        `deltas` and `ura_indicators` (the ura indicators the win turns over when the seat is in riichi, else 0).
+
+    Raises:
+        ValueError: Events that do not replay, `event` not a draw, or a tile the seat sees every copy of.
+    """
+    evs = [json.loads(e) if isinstance(e, str) else e for e in events]
+    return json.loads(playout_after_draw(json.dumps(evs), event, list(tiles)))

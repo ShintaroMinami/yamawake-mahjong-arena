@@ -1,11 +1,16 @@
 //! The Rust entry (`yamawake::external`), used as another crate uses it: it gives the Python player's recorded
 //! answers (`tests/external/choose_cases.json`, from `choose_cases.py`), its riichi tile is the discard a seat plays
-//! after the declaration, `legal_moves` lists a decision's moves, and one bot serves many threads.
+//! after the declaration, `legal_moves` lists a decision's moves, and one bot serves many threads. A logged kyoku
+//! replays as it was played (`reaction_masks`, `replay_predraw`, `observations_after_draw`).
 
 use std::collections::HashMap;
 
-use yamawake::external::{Choice, Suzume, SuzumeSeat, legal_moves, observation_from_base64};
+use yamawake::external::{
+    CHI, Choice, DAIMINKAN, PON, RON, Suzume, SuzumeSeat, legal_moves, observation_from_base64, observations_after_draw,
+    observations_after_draw_mjai, reaction_masks, reaction_masks_mjai, replay_predraw, replay_predraw_mjai,
+};
 use yamawake::riichienv_core::action::{Action, ActionType, Phase};
+use yamawake::riichienv_core::replay::MjaiEvent;
 use yamawake::riichienv_core::rule::GameRule;
 use yamawake::riichienv_core::state::GameState;
 use yamawake::serde_json::{self, Value, json};
@@ -225,4 +230,160 @@ fn specs_take_the_python_players_options() {
         let e = Suzume::from_spec(spec).unwrap_err();
         assert!(e.contains(err), "{spec}: {e}");
     }
+}
+
+/// What the engine offered at one draw while the game was played.
+struct Drew {
+    event: usize,
+    seat: u8,
+    /// The engine steps of the kyoku before the seat's decision.
+    step: usize,
+    /// The seat's hand (tile kinds), its view of the kyoku and its legal moves then, the live wall left.
+    hand: Vec<u32>,
+    view: Vec<String>,
+    legal: Vec<Value>,
+    live: u8,
+    /// The `hora` line when the seat won there.
+    won: Option<Value>,
+}
+
+/// A tile id's kind (the red fives apart).
+fn kind(t: u32) -> u32 {
+    if matches!(t, 16 | 52 | 88) { 34 + t / 36 } else { t / 4 }
+}
+
+/// East-only games played by suzume, the engine's offers recorded as they came: each response window's legal
+/// actions, each draw's step, the seat's view and legal moves there, its tsumo wins. The logged kyokus, replayed,
+/// give them back, from mjai values and from riichienv's parsed events alike.
+#[test]
+fn logged_kyokus_replay_as_they_were_played() {
+    let bot = Suzume::from_spec("suzume").unwrap();
+    let (mut n_windows, mut n_draws, mut n_wins) = (0, 0, 0);
+    for seed in 0..2 {
+        let mut st = GameState::new(1, false, Some(seed), 0, GameRule::default_tenhou());
+        let mut windows: Vec<HashMap<usize, [u8; 4]>> = Vec::new();
+        let mut draws: Vec<Vec<Drew>> = Vec::new();
+        let mut step = 0;
+        while !st.is_done {
+            let events = kyoku_events(&st);
+            let k = st.mjai_log.iter().filter(|l| l.contains("\"start_kyoku\"")).count() - 1;
+            if k == windows.len() {
+                windows.push(HashMap::new());
+                draws.push(Vec::new());
+                step = 0;
+            }
+            let mut acts = HashMap::new();
+            if st.phase == Phase::WaitResponse {
+                let j = events.iter().rposition(|e| matches!(e["type"].as_str(), Some("dahai" | "kakan" | "ankan"))).unwrap();
+                let m = windows[k].entry(j).or_insert([0; 4]);
+                for p in st.active_players.clone() {
+                    let obs = st.get_observation(p);
+                    for a in obs.legal_actions_method() {
+                        m[usize::from(p)] |= match a.action_type {
+                            ActionType::Ron => RON,
+                            ActionType::Pon => PON,
+                            ActionType::Daiminkan => DAIMINKAN,
+                            ActionType::Chi => CHI,
+                            _ => 0,
+                        };
+                    }
+                    acts.insert(p, bot.choose(&obs, &events).unwrap().action);
+                }
+            } else {
+                let p = st.current_player;
+                let s = usize::from(p);
+                let last = events.last().unwrap();
+                let drew = last["type"] == "tsumo" && last["actor"] == json!(p);
+                st.player_event_counts[s] = st.kyoku_start_event_counts[s];
+                let obs = st.get_observation(p);
+                let a = bot.choose(&obs, &events).unwrap().action;
+                if drew {
+                    draws[k].push(Drew {
+                        event: events.len() - 1,
+                        seat: p,
+                        step,
+                        hand: obs.hands[s].iter().map(|&t| kind(t)).collect(),
+                        view: obs.new_events(),
+                        legal: legal_moves(&obs).into_iter().map(|m| m.mjai).collect(),
+                        live: obs.drawable_count,
+                        won: None,
+                    });
+                }
+                acts.insert(p, a);
+            }
+            let tsumo = acts.values().any(|a| a.action_type == ActionType::Tsumo);
+            st.step(&acts);
+            assert!(st.last_error.is_none(), "seed {seed}: {:?}", st.last_error);
+            step += 1;
+            if tsumo {
+                let hora = st.mjai_log.iter().rev().find(|l| l.contains("\"hora\"")).unwrap();
+                draws[k].last_mut().unwrap().won = Some(serde_json::from_str(hora).unwrap());
+            }
+        }
+        let all: Vec<Value> = st.mjai_log.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let starts: Vec<usize> = (0..all.len()).filter(|&i| all[i]["type"] == "start_kyoku").collect();
+        assert_eq!(starts.len(), windows.len());
+        for (k, &s0) in starts.iter().enumerate() {
+            let end = all[s0..].iter().position(|e| e["type"] == "end_kyoku").map_or(all.len(), |x| s0 + x);
+            let evs = &all[s0..end];
+            // riichienv's `MjaiEvent` reads a hora's yaku as (name, han) pairs; the engine logs ids.
+            let parsed: Vec<MjaiEvent> = evs
+                .iter()
+                .map(|e| {
+                    let mut e = e.clone();
+                    e.as_object_mut().unwrap().remove("yaku");
+                    serde_json::from_value(e).unwrap()
+                })
+                .collect();
+            let masks = reaction_masks(evs).unwrap();
+            assert_eq!(reaction_masks_mjai(&parsed).unwrap(), masks, "seed {seed} kyoku {k}");
+            let discards: Vec<usize> =
+                (0..evs.len()).filter(|&i| matches!(evs[i]["type"].as_str(), Some("dahai" | "kakan"))).collect();
+            assert_eq!(masks.iter().map(|(j, _)| *j).collect::<Vec<_>>(), discards, "seed {seed} kyoku {k}");
+            for (j, m) in &masks {
+                assert_eq!(*m, windows[k].get(j).copied().unwrap_or([0; 4]), "seed {seed} kyoku {k} events[{j}]");
+            }
+            n_windows += windows[k].len();
+            let pre = replay_predraw(evs).unwrap();
+            let pre_m = replay_predraw_mjai(&parsed).unwrap();
+            assert_eq!(pre.len(), draws[k].len(), "seed {seed} kyoku {k}");
+            for ((a, b), d) in pre.iter().zip(&pre_m).zip(&draws[k]) {
+                let at = format!("seed {seed} kyoku {k} events[{}]", d.event);
+                assert_eq!((a.seat, a.event, a.step, a.live_before, a.rinshan, &a.pai),
+                           (b.seat, b.event, b.step, b.live_before, b.rinshan, &b.pai), "{at}");
+                assert_eq!(a.obs.serialize_to_base64().unwrap(), b.obs.serialize_to_base64().unwrap(), "{at}");
+                assert_eq!((a.seat, a.event, a.step, a.live_before), (d.seat, d.event, d.step, u32::from(d.live) + 1), "{at}");
+                assert_eq!(a.obs.new_events(), d.view[..d.view.len() - 1], "{at}");
+                let after = observations_after_draw(evs, a.event, &[a.pai.as_str()]).unwrap();
+                let after_m = observations_after_draw_mjai(&parsed, a.event, &[a.pai.as_str()]).unwrap();
+                let (x, y) = (&after[0], &after_m[0]);
+                assert_eq!(x.obs.serialize_to_base64().unwrap(), y.obs.serialize_to_base64().unwrap(), "{at}");
+                assert_eq!((&x.tsumo, x.legal.len()), (&y.tsumo, y.legal.len()), "{at}");
+                let mut h: Vec<u32> = a.obs.hands[usize::from(a.seat)].iter().map(|&t| kind(t)).collect();
+                h.push(kind(u32::from(x.obs.drawn_tile.unwrap())));
+                let mut want = d.hand.clone();
+                (h.sort_unstable(), want.sort_unstable());
+                assert_eq!(h, want, "{at}");
+                assert_eq!(x.obs.new_events(), d.view, "{at}");
+                assert_eq!(x.legal.iter().map(|m| m.mjai.clone()).collect::<Vec<_>>(), d.legal, "{at}");
+                assert_eq!(x.tsumo.is_some(), d.legal.iter().any(|m| m["type"] == "hora"), "{at}");
+                if let Some(hora) = &d.won {
+                    let w = x.tsumo.as_ref().unwrap();
+                    let yaku: Vec<u32> = serde_json::from_value(hora["yaku"].clone()).unwrap();
+                    let ura = yaku.contains(&33);
+                    assert_eq!(w.fu, hora["fu"].as_u64().unwrap() as u32, "{at}");
+                    assert_eq!(w.yaku, yaku.into_iter().filter(|&y| y != 33).collect::<Vec<_>>(), "{at}");
+                    if ura {
+                        assert!(i64::from(w.han) < hora["han"].as_i64().unwrap(), "{at}");
+                    } else {
+                        assert_eq!((json!(w.han), json!(w.deltas)), (hora["han"].clone(), hora["deltas"].clone()), "{at}");
+                    }
+                    assert_eq!(w.ura_indicators, hora["ura_markers"].as_array().map_or(0, Vec::len), "{at}");
+                    n_wins += 1;
+                }
+                n_draws += 1;
+            }
+        }
+    }
+    assert!(n_windows >= 100 && n_draws >= 500 && n_wins >= 2, "{n_windows} windows, {n_draws} draws, {n_wins} wins");
 }

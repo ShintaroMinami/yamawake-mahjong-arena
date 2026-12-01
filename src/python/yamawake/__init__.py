@@ -31,7 +31,8 @@ from yamawake.agents import (LANE_SUZUME, LANE_OBSERVATION, LANE_RULEBOT,
 from yamawake.context import Decision, SeatTracker, decision_of
 from yamawake.driver import mjai_action_spec, play_games
 from yamawake.match import (GamePlan, MatchPlan, MatchResult, SlotResult, lineup, match_plan, run_match)
-from yamawake.playout import legal_actions, obs_legal_actions, play_out, replay_decisions, seat_options
+from yamawake.playout import (legal_actions, obs_legal_actions, observations_after_draw, play_out, reaction_masks,
+                              replay_decisions, seat_options)
 from yamawake.rules import DEFAULT_RULE, UmaRule, rank_of
 from yamawake.walls import FRESH, blob_for_wall, standard_walls
 
@@ -41,6 +42,6 @@ __all__ = ["DEFAULT_RULE", "FRESH", "LANE_SUZUME", "LANE_OBSERVATION",
            "SuzumeAgent", "RulebotAgent", "SeatTracker", "SelfPlayLoop",
            "SlotResult", "TsumogiriAgent", "UmaRule", "blob_for_wall",
            "build_agent", "decide", "decision_of", "legal_actions", "lineup", "match_plan", "mjai_action_spec",
-           "obs_legal_actions", "suzume_rules", "play_games", "play_out", "rank_of",
-           "register_agent", "register_resolver", "replay_decisions", "run_match", "run_sp", "seat_options",
+           "obs_legal_actions", "observations_after_draw", "suzume_rules", "play_games", "play_out", "rank_of",
+           "reaction_masks", "register_agent", "register_resolver", "replay_decisions", "run_match", "run_sp", "seat_options",
            "standard_walls"]

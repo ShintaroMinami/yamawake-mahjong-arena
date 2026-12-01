@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use riichienv_core::action::{Action, ActionType, Phase};
 use riichienv_core::hand_evaluator::HandEvaluator;
 use riichienv_core::observation::Observation;
+use riichienv_core::replay::MjaiEvent;
 use riichienv_core::rule::GameRule;
 use riichienv_core::state::GameState;
 use riichienv_core::state::legal_actions::GameStateLegalActions;
@@ -242,6 +243,13 @@ fn parse_start(e: &Value) -> Result<Start, String> {
     })
 }
 
+/// Whether a draw of `actor` after `evs` is a rinshan draw: it follows its kan (dora events aside).
+fn rinshan_next(evs: &[Ev], actor: usize) -> bool {
+    matches!(evs.iter().rev().find(|x| !matches!(x, Ev::Dora { .. })),
+             Some(Ev::Ankan { actor: a, .. } | Ev::Kakan { actor: a, .. }
+                  | Ev::Call { actor: a, at: ActionType::Daiminkan, .. }) if *a == actor)
+}
+
 /// The start, the moves (`Ev`) and each move's index in `events` (for messages).
 fn parse_events(events: &[Value]) -> Result<(Start, Vec<Ev>, Vec<usize>), String> {
     let start = parse_start(events.first().ok_or("no events")?)?;
@@ -253,11 +261,7 @@ fn parse_events(events: &[Value]) -> Result<(Start, Vec<Ev>, Vec<usize>), String
             "tsumo" => {
                 let actor = seat_of(e, "actor")?;
                 let s = field(e, "pai")?.as_str().ok_or("tsumo pai is not a tile")?;
-                // A rinshan draw follows its kan (dora events aside).
-                let rinshan = matches!(evs.iter().rev().find(|x| !matches!(x, Ev::Dora { .. })),
-                    Some(Ev::Ankan { actor: a, .. } | Ev::Kakan { actor: a, .. }
-                         | Ev::Call { actor: a, at: ActionType::Daiminkan, .. }) if *a == actor);
-                Ev::Tsumo { actor, tile: parse_kind(s)?, rinshan }
+                Ev::Tsumo { actor, tile: parse_kind(s)?, rinshan: rinshan_next(&evs, actor) }
             }
             "dahai" => Ev::Dahai {
                 actor: seat_of(e, "actor")?,
@@ -651,7 +655,7 @@ pub fn build(events: &[Value], sample: &Value, split: bool) -> Result<Built, Str
     let (start, evs, src) = parse_events(events)?;
     let sample = parse_sample(sample)?;
     let lay = layout(&start, &evs, &sample, split)?;
-    let (mut slot, _) = deal(&start, &evs, &lay, split)?;
+    let (mut slot, _) = deal(&start, &evs, &lay, split, true)?;
     replay(&mut slot, &evs, &src, &lay.draws, &lay.shuffled, &mut |_, _, _| Ok(()))?;
     let scores = std::array::from_fn(|i| slot.state.players[i].score);
     let names = |v: &[Kind]| v.iter().map(|&k| kind_name(k)).collect::<Vec<_>>();
@@ -672,8 +676,8 @@ pub fn build(events: &[Value], sample: &Value, split: bool) -> Result<Built, Str
 }
 
 /// Deal a laid-out kyoku on the engine (`defer_next_round` on): its slot at the kyoku's start and the wall's tile ids
-/// as `_initialize_round` took them.
-fn deal(start: &Start, evs: &[Ev], lay: &Layout, split: bool) -> Result<(GameSlot, Vec<u8>), String> {
+/// as `_initialize_round` took them. Without `log` the engine writes no mjai lines (no events, no observations).
+fn deal(start: &Start, evs: &[Ev], lay: &Layout, split: bool, log: bool) -> Result<(GameSlot, Vec<u8>), String> {
     let oya = usize::from(start.oya);
     // The wall in deal order (`WallState::load_wall`): [0, 52) the deal, [52, 122) the live draws, [122, 136) the
     // dead wall from its far end (rinshan at 135..132, dora i at 131 - 2i, ura i at 130 - 2i).
@@ -741,7 +745,7 @@ fn deal(start: &Start, evs: &[Ev], lay: &Layout, split: bool) -> Result<(GameSlo
         .iter()
         .map(|&k| free[usize::from(k)].pop_front().ok_or_else(|| format!("more than a full set of {}", kind_name(k))))
         .collect::<Result<_, _>>()?;
-    let mut st = GameState::new(2, false, Some(0), 0, GameRule::default_tenhou());
+    let mut st = GameState::new(2, !log, Some(0), 0, GameRule::default_tenhou());
     st.split_wall = split;
     st.defer_next_round = true;
     st._initialize_round(start.oya, start.round_wind, start.honba, start.kyotaku, Some(tids.clone()), Some(start.scores.to_vec()));
@@ -784,11 +788,13 @@ fn consumed_kinds(a: &Action) -> Vec<Kind> {
 
 /// A decision of a replay, before the engine takes it (`replay`'s hook): `Turn(i)`, the own turn the logged move
 /// `evs[i]` takes (a discard, a riichi with its discard, a kan); `React(i)`, the seats asked to respond, answered by
-/// `evs[i]` (a call by its actor, the others passing; a draw, everyone passing).
+/// `evs[i]` (a call by its actor, the others passing; a draw, everyone passing). Also `Drawn(i)`: the draw `evs[i]`
+/// just made, before its seat decides.
 #[derive(Clone, Copy, Debug)]
 enum Point {
     Turn(usize),
     React(usize),
+    Drawn(usize),
 }
 
 /// Whether `evs[i]` is the discard of a riichi declared right before it (part of the reach move).
@@ -816,6 +822,7 @@ fn replay(slot: &mut GameSlot, evs: &[Ev], src: &[usize], draws: &HashMap<usize,
                     return Err(format!("{}: the engine drew {:?} for seat {}", at("tsumo"), got.map(kind_name),
                                        slot.state.current_player));
                 }
+                hook(slot, Point::Drawn(i), steps)?;
             }
             Ev::Dahai { actor, tile, tsumogiri } => {
                 if !after_reach(evs, i) {
@@ -1472,7 +1479,7 @@ pub fn play_out_sample(p: &Value, sample: &Value, bots: &[Bot; 4], split: bool, 
 /// Which decisions `replay_kyoku` returns.
 #[derive(Clone, Debug, Default)]
 pub struct ReplayFilter {
-    /// The kinds kept (`"draw"`, `"call"`, `"react"`); empty keeps every kind.
+    /// The kinds kept (`"draw"`, `"call"`, `"react"`, `"predraw"`); empty keeps the decisions (all but `"predraw"`).
     pub kinds: Vec<String>,
     /// Bounds (inclusive) on the live wall left at the decision.
     pub min_live: Option<u32>,
@@ -1481,7 +1488,7 @@ pub struct ReplayFilter {
 
 impl ReplayFilter {
     fn keeps(&self, kind: &str, live: u32) -> bool {
-        (self.kinds.is_empty() || self.kinds.iter().any(|k| k == kind))
+        (if self.kinds.is_empty() { kind != "predraw" } else { self.kinds.iter().any(|k| k == kind) })
             && self.min_live.is_none_or(|m| live >= m)
             && self.max_live.is_none_or(|m| live <= m)
     }
@@ -1575,8 +1582,8 @@ fn replay_into(events: &[Value], filter: &ReplayFilter, out: &mut Vec<Value>, de
         }
     };
     let (start, evs, src, lay) = prepared;
-    let (slot, _) = dealt.insert(deal(&start, &evs, &lay, false)?);
-    let mut decide = |slot: &mut GameSlot, seat: u8, kind: &str, event: usize, step: usize, m: &Value|
+    let (slot, _) = dealt.insert(deal(&start, &evs, &lay, false, true)?);
+    let decide = |out: &mut Vec<Value>, slot: &mut GameSlot, seat: u8, kind: &str, event: usize, step: usize, m: &Value|
             -> Result<(), String> {
         let live = u32::from(slot.state.wall.drawable_count);
         if !filter.keeps(kind, live) {
@@ -1608,14 +1615,28 @@ fn replay_into(events: &[Value], filter: &ReplayFilter, out: &mut Vec<Value>, de
             if m["type"] == "reach" && m.get("pai").is_none() {
                 return Ok(()); // the events end before the riichi's discard
             }
-            decide(slot, a as u8, turn_kind(i, a), src[i], step, &m)
+            decide(out, slot, a as u8, turn_kind(i, a), src[i], step, &m)
         }
         Point::React(i) => {
             let j = responded(&evs, i).ok_or("a response to nothing")?;
             for p in slot.state.active_players.clone() {
                 let mine = matches!(evs[i], Ev::Call { actor, .. } if actor == usize::from(p));
                 let m = if mine { logged_move(&evs, i) } else { json!({"type": "none"}) };
-                decide(slot, p, "react", src[j], step, &m)?;
+                decide(out, slot, p, "react", src[j], step, &m)?;
+            }
+            Ok(())
+        }
+        Point::Drawn(i) => {
+            let Ev::Tsumo { actor, rinshan, .. } = evs[i] else { return Err("a draw that is not a tsumo".into()) };
+            let live = u32::from(slot.state.wall.drawable_count) + 1;
+            if filter.keeps("predraw", live) {
+                let obs = predraw_observation(&mut slot.state, actor as u8)?;
+                out.push(json!({
+                    "seat": actor, "kind": "predraw", "event": src[i] + first, "step": step,
+                    "obs": obs.serialize_to_base64().map_err(|e| format!("obs serialize failed: {e:?}"))?,
+                    "n_events": obs.new_events().len(), "live": live, "rinshan": rinshan,
+                    "pai": kind_name(lay.draws[&i]),
+                }));
             }
             Ok(())
         }
@@ -1635,14 +1656,14 @@ fn replay_into(events: &[Value], filter: &ReplayFilter, out: &mut Vec<Value>, de
         }
         let m = if tsumo { hora } else { json!({"type": "ryukyoku"}) };
         let kind = turn_kind(evs.len(), usize::from(seat));
-        decide(slot, seat, kind, end, steps, &m)?;
+        decide(out, slot, seat, kind, end, steps, &m)?;
     } else if waiting(slot) {
         let sanchaho = reason.as_deref() == Some("sanchaho");
         let j = responded(&evs, evs.len()).ok_or("a response to nothing")?;
         for p in slot.state.active_players.clone() {
             let won = sanchaho || winners.contains(&u64::from(p));
             let m = if won { hora.clone() } else { json!({"type": "none"}) };
-            decide(slot, p, "react", src[j], steps, &m)?;
+            decide(out, slot, p, "react", src[j], steps, &m)?;
         }
     } else if !winners.is_empty() {
         return Err(format!("events[{}]: a ron no seat was asked about", end + first));
@@ -1654,11 +1675,414 @@ fn replay_into(events: &[Value], filter: &ReplayFilter, out: &mut Vec<Value>, de
 /// taken from its end (`tail`), the tiles the log never shows from seed 0.
 fn prepare(moves: &[Value], tail: &[Value]) -> Result<(Start, Vec<Ev>, Vec<usize>, Layout), String> {
     let (start, evs, src) = parse_events(moves)?;
+    let lay = lay_out_logged(&start, &evs, ura_of(tail)?)?;
+    Ok((start, evs, src, lay))
+}
+
+/// The ura indicators a kyoku's end shows (its first `hora` with any).
+fn ura_of(tail: &[Value]) -> Result<Option<Vec<Kind>>, String> {
+    let ura = tail.iter().filter_map(|e| e.get("ura_markers")).find(|u| u.as_array().is_some_and(|a| !a.is_empty()));
+    ura.map(|u| kinds(u, "ura_markers")).transpose()
+}
+
+/// The wall of a logged kyoku (full information required): the logged deal, draws and dora, `ura`, the tiles the log
+/// never shows from seed 0.
+fn lay_out_logged(start: &Start, evs: &[Ev], ura: Option<Vec<Kind>>) -> Result<Layout, String> {
     if start.tehais.iter().flatten().any(Option::is_none) || evs.iter().any(|e| matches!(e, Ev::Tsumo { tile: None, .. })) {
         return Err("replay needs the full-information events (a \"?\" tile)".into());
     }
-    let ura = tail.iter().filter_map(|e| e.get("ura_markers")).find(|u| u.as_array().is_some_and(|a| !a.is_empty()));
-    let sample = Sample { ura: ura.map(|u| kinds(u, "ura_markers")).transpose()?, seed: Some(0), ..Default::default() };
-    let lay = layout(&start, &evs, &sample, false)?;
-    Ok((start, evs, src, lay))
+    layout(start, evs, &Sample { ura, seed: Some(0), ..Default::default() }, false)
+}
+
+// --- a logged kyoku for Rust callers: reactions, the views before draws, the draws a seat may make --------------
+
+/// The reaction bits of `reaction_masks`.
+pub const RON: u8 = 1;
+pub const PON: u8 = 2;
+pub const DAIMINKAN: u8 = 4;
+pub const CHI: u8 = 8;
+
+/// A full-information kyoku parsed for a replay: its start and moves (`src`: each move's index in the events given),
+/// how it ended (`cut`: the events stop before its end; else the `hora` actors and whether the first is a tsumo) and
+/// the ura indicators its end shows.
+pub struct Logged {
+    start: Start,
+    evs: Vec<Ev>,
+    src: Vec<usize>,
+    cut: bool,
+    winners: Vec<usize>,
+    tsumo: bool,
+    ura: Option<Vec<Kind>>,
+}
+
+impl Logged {
+    /// A kyoku's mjai events (from its `start_kyoku`, anything before it skipped, to its end; `end_kyoku` and
+    /// anything after it ignored), as `replay_kyoku` reads them.
+    pub fn from_values(events: &[Value]) -> Result<Self, String> {
+        let ty = |e: &Value| e.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+        let first = events.iter().position(|e| ty(e) == "start_kyoku").ok_or("no start_kyoku")?;
+        let end = events[first..]
+            .iter()
+            .position(|e| matches!(ty(e).as_str(), "hora" | "ryukyoku" | "end_kyoku"))
+            .map_or(events.len(), |k| first + k);
+        let last = events[end..].iter().position(|e| ty(e) == "end_kyoku").map_or(events.len(), |k| end + k);
+        let tail = &events[end..last];
+        let (start, evs, src) = parse_events(&events[first..end])?;
+        let horas: Vec<&Value> = tail.iter().filter(|e| ty(e) == "hora").collect();
+        Ok(Self {
+            start,
+            evs,
+            src: src.into_iter().map(|j| j + first).collect(),
+            cut: tail.is_empty(),
+            winners: horas.iter().filter_map(|e| e.get("actor")?.as_u64()).map(|a| a as usize).collect(),
+            tsumo: tail.first().is_some_and(|e| ty(e) == "hora" && e.get("actor") == e.get("target")),
+            ura: ura_of(tail)?,
+        })
+    }
+
+    /// The same from riichienv's parsed events.
+    pub fn from_mjai(events: &[MjaiEvent]) -> Result<Self, String> {
+        let first = events.iter().position(|e| matches!(e, MjaiEvent::StartKyoku { .. })).ok_or("no start_kyoku")?;
+        let MjaiEvent::StartKyoku { bakaze, honba, kyoutaku, oya, scores, dora_marker, tehais, .. } = &events[first]
+        else {
+            unreachable!()
+        };
+        let public = |s: &str| parse_kind(s)?.ok_or_else(|| format!("{s:?} is hidden (\"?\") on a public tile"));
+        let publics = |v: &[String]| v.iter().map(|s| public(s)).collect::<Result<Vec<_>, _>>();
+        let seat = |a: usize| if a < 4 { Ok(a) } else { Err(format!("actor {a} is not a seat")) };
+        let sc: [i32; 4] = scores.as_slice().try_into().map_err(|_| "scores must hold 4 numbers")?;
+        if tehais.len() != 4 || *oya > 3 {
+            return Err("tehais must hold 4 hands, oya a seat".into());
+        }
+        let mut hands: [Vec<Option<Kind>>; 4] = Default::default();
+        for (i, h) in tehais.iter().enumerate() {
+            if h.len() != 13 {
+                return Err(format!("tehai {i} holds {} tiles, not 13", h.len()));
+            }
+            hands[i] = h.iter().map(|t| parse_kind(t)).collect::<Result<_, _>>()?;
+        }
+        let start = Start {
+            round_wind: ["E", "S", "W", "N"].iter().position(|w| w == bakaze).ok_or("bad bakaze")? as u8,
+            oya: *oya,
+            honba: *honba,
+            kyotaku: u32::from(*kyoutaku),
+            scores: sc,
+            dora: public(dora_marker)?,
+            tehais: hands,
+        };
+        let (mut evs, mut src) = (Vec::new(), Vec::new());
+        let mut end = events.len();
+        for (j, e) in events.iter().enumerate().skip(first + 1) {
+            let call = |at, actor: &usize, pai: &str, consumed: &[String]| -> Result<Ev, String> {
+                Ok(Ev::Call { actor: seat(*actor)?, at, tile: public(pai)?, consumed: publics(consumed)? })
+            };
+            let ev = match e {
+                MjaiEvent::Tsumo { actor, pai } => {
+                    let actor = seat(*actor)?;
+                    Ev::Tsumo { actor, tile: parse_kind(pai)?, rinshan: rinshan_next(&evs, actor) }
+                }
+                MjaiEvent::Dahai { actor, pai, tsumogiri } => {
+                    Ev::Dahai { actor: seat(*actor)?, tile: public(pai)?, tsumogiri: *tsumogiri }
+                }
+                MjaiEvent::Reach { actor } => Ev::Reach { actor: seat(*actor)? },
+                MjaiEvent::ReachAccepted { .. } | MjaiEvent::StartGame { .. } => continue,
+                MjaiEvent::Chi { actor, pai, consumed, .. } => call(ActionType::Chi, actor, pai, consumed)?,
+                MjaiEvent::Pon { actor, pai, consumed, .. } => call(ActionType::Pon, actor, pai, consumed)?,
+                MjaiEvent::Kan { actor, pai, consumed, .. } => call(ActionType::Daiminkan, actor, pai, consumed)?,
+                MjaiEvent::Ankan { actor, consumed } => Ev::Ankan { actor: seat(*actor)?, consumed: publics(consumed)? },
+                MjaiEvent::Kakan { actor, pai } => Ev::Kakan { actor: seat(*actor)?, tile: public(pai)? },
+                MjaiEvent::Dora { dora_marker } => Ev::Dora { tile: public(dora_marker)? },
+                MjaiEvent::Hora { .. } | MjaiEvent::Ryukyoku { .. } | MjaiEvent::EndKyoku => {
+                    end = j;
+                    break;
+                }
+                MjaiEvent::StartKyoku { .. } | MjaiEvent::EndGame => {
+                    return Err("the events go past the kyoku's end".into());
+                }
+                MjaiEvent::Kita { .. } | MjaiEvent::Other => return Err(format!("events[{j}]: an unknown event type")),
+            };
+            evs.push(ev);
+            src.push(j);
+        }
+        let last = events[end..].iter().position(|e| matches!(e, MjaiEvent::EndKyoku)).map_or(events.len(), |k| end + k);
+        let tail = &events[end..last];
+        let ura = tail.iter().find_map(|e| match e {
+            MjaiEvent::Hora { uradora_markers: Some(u), .. } if !u.is_empty() => Some(u),
+            _ => None,
+        });
+        Ok(Self {
+            start,
+            evs,
+            src,
+            cut: tail.is_empty(),
+            winners: tail.iter().filter_map(|e| if let MjaiEvent::Hora { actor, .. } = e { Some(*actor) } else { None }).collect(),
+            tsumo: matches!(tail.first(), Some(MjaiEvent::Hora { actor, target, .. }) if actor == target),
+            ura: ura.map(|u| publics(u)).transpose()?,
+        })
+    }
+
+    /// Its wall and the kyoku dealt on it (`log`: with mjai lines).
+    fn dealt(&self, log: bool) -> Result<(Layout, GameSlot), String> {
+        let lay = lay_out_logged(&self.start, &self.evs, self.ura.clone())?;
+        let (slot, _) = deal(&self.start, &self.evs, &lay, false, log)?;
+        Ok((lay, slot))
+    }
+}
+
+/// The reaction bits of the seat's legal actions now.
+fn reaction_bits(st: &GameState, seat: u8) -> u8 {
+    st._get_legal_actions_internal(seat).iter().fold(0, |b, a| {
+        b | match a.action_type {
+            ActionType::Ron => RON,
+            ActionType::Pon => PON,
+            ActionType::Daiminkan => DAIMINKAN,
+            ActionType::Chi => CHI,
+            _ => 0,
+        }
+    })
+}
+
+/// Per discard and kakan of a logged kyoku (and an ankan a seat may rob), what each seat could do in response:
+/// `RON | PON | DAIMINKAN | CHI` bits of its legal actions there (the seats `replay_kyoku` asks, with the same legal
+/// actions), 0 for a seat not asked. In event order, each with its index in the events given. No observation or mjai
+/// line is made (the engine runs without its log).
+pub fn reaction_masks(k: &Logged) -> Result<Vec<(usize, [u8; 4])>, String> {
+    let (lay, mut slot) = k.dealt(false)?;
+    let mut m: Vec<Option<[u8; 4]>> =
+        k.evs.iter().map(|e| matches!(e, Ev::Dahai { .. } | Ev::Kakan { .. }).then_some([0; 4])).collect();
+    let window = |st: &GameState, j: usize, m: &mut [Option<[u8; 4]>]| {
+        let x = m[j].get_or_insert([0; 4]);
+        for &p in &st.active_players {
+            x[usize::from(p)] |= reaction_bits(st, p);
+        }
+    };
+    replay(&mut slot, &k.evs, &k.src, &lay.draws, &lay.shuffled, &mut |slot, point, _| {
+        if let Point::React(i) = point {
+            window(&slot.state, responded(&k.evs, i).ok_or("a response to nothing")?, &mut m);
+        }
+        Ok(())
+    })?;
+    // The kyoku's end: the responses to the last discard or kan, checked against the logged wins as
+    // `replay_kyoku` checks them.
+    let st = &slot.state;
+    let at = k.src.last().map_or(0, |j| j + 1);
+    if k.cut {
+        if waiting(&slot) {
+            window(st, responded(&k.evs, k.evs.len()).ok_or("a response to nothing")?, &mut m);
+        }
+    } else if k.tsumo {
+        let won = st._get_legal_actions_internal(st.current_player).iter().any(|a| a.action_type == ActionType::Tsumo);
+        if st.phase != Phase::WaitAct || usize::from(st.current_player) != k.winners[0] || !won {
+            return Err(format!("events[{at}]: seat {}'s tsumo is not legal", k.winners[0]));
+        }
+    } else if waiting(&slot) {
+        let j = responded(&k.evs, k.evs.len()).ok_or("a response to nothing")?;
+        window(st, j, &mut m);
+        if let Some(w) = k.winners.iter().find(|&&w| m[j].unwrap()[w] & RON == 0) {
+            return Err(format!("events[{at}]: seat {w}'s ron is not legal"));
+        }
+    } else if !k.winners.is_empty() {
+        return Err(format!("events[{at}]: a ron no seat was asked about"));
+    }
+    Ok(m.into_iter().enumerate().filter_map(|(i, x)| x.map(|v| (k.src[i], v))).collect())
+}
+
+/// The seat's view right before the draw it just made (the state just after it): its kyoku observation with the
+/// draw taken back (the drawn tile out of the hand, the `tsumo` out of the events, no legal actions, the live wall
+/// one more, the waits of the 13 tiles).
+fn predraw_observation(st: &mut GameState, seat: u8) -> Result<Observation, String> {
+    let o = kyoku_observation(st, seat);
+    let s = usize::from(seat);
+    let t = o.drawn_tile.ok_or("no drawn tile")?;
+    let mut events = o.new_events();
+    let last: Value = serde_json::from_str(events.last().ok_or("no events")?).map_err(|e| format!("bad mjai line: {e}"))?;
+    if last["type"] != "tsumo" || last["actor"] != json!(seat) {
+        return Err(format!("seat {seat}'s view does not end with its draw"));
+    }
+    events.pop();
+    let mut hand: Vec<u8> = o.hands[s].iter().map(|&x| x as u8).collect();
+    hand.remove(hand.iter().position(|&x| x == t).ok_or("the drawn tile is not in the hand")?);
+    let waits = HandEvaluator::new(hand.clone(), o.melds[s].clone()).get_waits_u8();
+    let to_u8 = |v: &[u32]| v.iter().map(|&x| x as u8).collect::<Vec<u8>>();
+    let mut hands: [Vec<u8>; 4] = Default::default();
+    hands[s] = hand;
+    let tenpai = !waits.is_empty();
+    let mut p = Observation::new(
+        seat, hands, o.melds.clone(), std::array::from_fn(|i| to_u8(&o.discards[i])), to_u8(&o.dora_indicators),
+        o.scores, o.riichi_declared, Vec::new(), events, o.honba, o.riichi_sticks, o.round_wind, o.oya, o.kyoku_index,
+        waits, tenpai, o.riichi_sutehais, o.last_tedashis, o.last_discard, None,
+    );
+    p.tsumogiri_flags = o.tsumogiri_flags.clone();
+    p.last_discarder = o.last_discarder;
+    p.drawable_count = o.drawable_count + 1;
+    Ok(p)
+}
+
+/// One draw of a logged kyoku seen from before it (`replay_predraw`).
+#[derive(Clone, Debug)]
+pub struct PreDraw {
+    pub seat: u8,
+    /// The index of its `tsumo` in the events given.
+    pub event: usize,
+    /// The engine steps of the kyoku before the seat's decision after the draw (that decision's `step`).
+    pub step: usize,
+    /// The live wall before the draw (a rinshan draw takes one too).
+    pub live_before: u32,
+    pub rinshan: bool,
+    /// The tile drawn (mjai).
+    pub pai: String,
+    /// The seat's observation before the draw: its 13 tiles, its view of the kyoku up to the draw (reach_accepted
+    /// and dora lines before it included), no legal actions.
+    pub obs: Observation,
+}
+
+/// Every draw of a logged kyoku, as its seat saw the kyoku right before it (`PreDraw`).
+pub fn replay_predraw(k: &Logged) -> Result<Vec<PreDraw>, String> {
+    let (lay, mut slot) = k.dealt(true)?;
+    let mut out = Vec::new();
+    replay(&mut slot, &k.evs, &k.src, &lay.draws, &lay.shuffled, &mut |slot, point, step| {
+        if let Point::Drawn(i) = point {
+            let Ev::Tsumo { actor, rinshan, .. } = k.evs[i] else { return Err("a draw that is not a tsumo".into()) };
+            let obs = predraw_observation(&mut slot.state, actor as u8)?;
+            out.push(PreDraw {
+                seat: actor as u8,
+                event: k.src[i],
+                step,
+                live_before: u32::from(obs.drawable_count),
+                rinshan,
+                pai: kind_name(lay.draws[&i]),
+                obs,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// A tsumo win as the engine scores it, without ura dora (`observations_after_draw`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TsumoWin {
+    pub han: u32,
+    pub fu: u32,
+    /// The yaku ids (riichienv's, ascending; dora and red fives included, ura dora never).
+    pub yaku: Vec<u32>,
+    pub yakuman: bool,
+    /// The score changes by seat (honba and the riichi sticks on the table included).
+    pub deltas: [i32; 4],
+    /// The ura indicators the win turns over (one per dora indicator) when the seat is in riichi, else 0.
+    pub ura_indicators: usize,
+}
+
+/// Make the seat's draw now `w`: its drawn tile trades places with a copy of `w` the seat cannot see (in the wall,
+/// the dead wall's hidden tiles included, else in another seat's hand), and the seat's `tsumo` line names it.
+fn redraw(st: &mut GameState, seat: u8, w: Kind) -> Result<u8, String> {
+    let s = usize::from(seat);
+    let t = st.drawn_tile.ok_or("no drawn tile")?;
+    if kind_of_tid(t) == w {
+        return Ok(t);
+    }
+    let shown = st.wall.dora_indicators.clone();
+    let u = if let Some(p) = st.wall.tiles.iter().position(|&u| kind_of_tid(u) == w && !shown.contains(&u)) {
+        std::mem::replace(&mut st.wall.tiles[p], t)
+    } else {
+        let (o, p) = (0..4)
+            .filter(|&o| o != s)
+            .find_map(|o| st.players[o].hand.iter().position(|&u| kind_of_tid(u) == w).map(|p| (o, p)))
+            .ok_or_else(|| format!("seat {seat} sees every {}", kind_name(w)))?;
+        std::mem::replace(&mut st.players[o].hand[p], t)
+    };
+    let h = st.players[s].hand.iter().position(|&x| x == t).ok_or("the drawn tile is not in the hand")?;
+    st.players[s].hand[h] = u;
+    st.drawn_tile = Some(u);
+    for line in [st.mjai_log_per_player[s].last_mut(), st.mjai_log.last_mut()].into_iter().flatten() {
+        let mut e: Value = serde_json::from_str(line).map_err(|e| format!("bad mjai line: {e}"))?;
+        if e["type"] != "tsumo" || e["actor"] != json!(seat) {
+            return Err(format!("seat {seat}'s draw is not the last mjai line"));
+        }
+        e["pai"] = json!(kind_name(w));
+        *line = e.to_string();
+    }
+    Ok(u)
+}
+
+/// The tile type whose next (as a dora indicator) is `k`.
+fn indicator_of(k: u8) -> u8 {
+    match k {
+        0 | 9 | 18 => k + 8,
+        27 => 30,
+        31 => 33,
+        _ => k - 1,
+    }
+}
+
+/// The seat's tsumo now, scored by the engine on a copy without ura dora (its ura indicators replaced by a type
+/// whose dora the seat does not hold).
+fn tsumo_win(st: &GameState, seat: u8) -> Result<Option<TsumoWin>, String> {
+    let s = usize::from(seat);
+    let Some(a) = st._get_legal_actions_internal(seat).into_iter().find(|a| a.action_type == ActionType::Tsumo) else {
+        return Ok(None);
+    };
+    let mut c = st.clone();
+    let ura_indicators = if c.players[s].riichi_declared { c.wall.dora_indicators.len() } else { 0 };
+    if ura_indicators > 0 {
+        let mut held = [false; 34];
+        for &t in c.players[s].hand.iter().chain(c.players[s].melds.iter().flat_map(|m| m.tiles.iter())) {
+            held[usize::from(t / 4)] = true;
+        }
+        let dora = (0..34u8).find(|&k| !held[usize::from(k)]).ok_or("a hand of every tile type")?;
+        let ind = indicator_of(dora) * 4 + 1;
+        for i in 0..c.wall.dora_indicators.len() {
+            // As `GameState::_get_ura_indicators` reads them.
+            let idx = (5 + 2 * i).saturating_sub(usize::from(c.wall.rinshan_draw_count));
+            if idx < c.wall.tiles.len() {
+                c.wall.tiles[idx] = ind;
+            }
+        }
+    }
+    let n = c.mjai_log.len();
+    c.step(&HashMap::from([(seat, a)]));
+    if let Some(e) = &c.last_error {
+        return Err(format!("riichienv-core rejected the tsumo: {e}"));
+    }
+    let hora: Value = c.mjai_log[n..]
+        .iter()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|e| e["type"] == "hora"))
+        .ok_or("the tsumo made no hora")?;
+    let num = |k: &str| hora.get(k).and_then(Value::as_u64).map(|x| x as u32).ok_or_else(|| format!("hora without {k}"));
+    let deltas: Vec<i32> = serde_json::from_value(hora["deltas"].clone()).map_err(|e| format!("hora deltas: {e}"))?;
+    Ok(Some(TsumoWin {
+        han: num("han")?,
+        fu: num("fu")?,
+        yaku: serde_json::from_value(hora["yaku"].clone()).map_err(|e| format!("hora yaku: {e}"))?,
+        yakuman: hora["yakuman"].as_bool().unwrap_or(false),
+        deltas: deltas.try_into().map_err(|_| "hora deltas are not 4")?,
+        ura_indicators,
+    }))
+}
+
+/// The seat's view right after the draw at `events[event]` (a `tsumo`) of a logged kyoku had it drawn each of
+/// `tiles` (mjai kinds, a red five as `"5mr"`) instead: per tile its observation and, when a tsumo is legal, the win
+/// (`TsumoWin`). The kyoku is replayed once, to that draw; a tile the wall does not hold is taken from another seat's
+/// hand (the seat's legal actions and its win do not depend on the other hands).
+pub fn observations_after_draw(k: &Logged, event: usize, tiles: &[&str])
+        -> Result<Vec<(Observation, Option<TsumoWin>)>, String> {
+    let i = k.src.iter().position(|&j| j == event).filter(|&i| matches!(k.evs[i], Ev::Tsumo { .. }))
+        .ok_or_else(|| format!("events[{event}] is not a tsumo of the kyoku"))?;
+    let ws: Vec<Kind> = tiles
+        .iter()
+        .map(|t| parse_kind(t)?.ok_or_else(|| format!("{t:?} is not a tile")))
+        .collect::<Result<_, _>>()?;
+    let evs = &k.evs[..=i];
+    let lay = lay_out_logged(&k.start, evs, None)?;
+    let (mut slot, _) = deal(&k.start, evs, &lay, false, true)?;
+    replay(&mut slot, evs, &k.src, &lay.draws, &lay.shuffled, &mut |_, _, _| Ok(()))?;
+    let seat = slot.state.current_player;
+    ws.iter()
+        .map(|&w| {
+            let mut st = slot.state.clone();
+            redraw(&mut st, seat, w)?;
+            let obs = kyoku_observation(&mut st, seat);
+            Ok((obs, tsumo_win(&st, seat)?))
+        })
+        .collect()
 }

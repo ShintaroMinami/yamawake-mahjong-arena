@@ -8,8 +8,8 @@ from collections import Counter
 
 import pytest
 
-from yamawake import (build_agent, legal_actions, lineup, obs_legal_actions, play_out, replay_decisions, run_match,
-                      seat_options)
+from yamawake import (build_agent, legal_actions, lineup, obs_legal_actions, observations_after_draw, play_out,
+                      reaction_masks, replay_decisions, run_match, seat_options)
 
 
 def _kyokus(out):
@@ -545,3 +545,101 @@ def test_stop_at_without_forced_moves_and_its_errors(kyoku):
         play_out([{"events": ev[:j], "samples": [{"seed": 4}]}], stop_at="next_draw")
     with pytest.raises(ValueError, match="stop_at"):
         play_out([p], stop_at="kyoku_end")
+
+
+def test_reaction_masks_are_the_react_decisions(games):
+    """Per discard and kakan, each seat's ron / pon / daiminkan / chi bits: those of its legal actions in the react
+    decisions `replay_decisions` gives (0 for a seat not asked); a kyoku that does not replay raises."""
+    _, _, ks = games
+    bits = {"hora": 1, "pon": 2, "daiminkan": 4, "chi": 8}
+    n = 0
+    for ev, masks, r in zip(ks, reaction_masks(ks), replay_decisions(ks, kinds=["react"])):
+        want = {i: [0] * 4 for i, e in enumerate(ev) if e["type"] in ("dahai", "kakan")}
+        for d in r["decisions"]:
+            for m in d["legal"]:
+                want[d["event"]][d["seat"]] |= bits.get(m["type"], 0)
+        assert [e for e, _ in masks] == sorted(want) and dict(masks) == want
+        n += sum(any(m) for _, m in masks)
+    assert n > 50
+    ev = ks[0]
+    bad = next(i for i, e in enumerate(ev) if e["type"] == "dahai" and not e["tsumogiri"] and ev[i - 1]["type"] != "reach")
+    broken = [dict(e) for e in ev]
+    broken[bad]["pai"] = next(t for t in ("E", "S", "W", "N", "P", "F", "C", "1m", "9m")
+                              if t not in _hands(ev[:bad])[ev[bad]["actor"]])
+    with pytest.raises(ValueError, match="kyoku 1: "):
+        reaction_masks([ev, broken])
+
+
+def _draws(ks):
+    """Each draw of the kyokus as `(kyoku, predraw, the seat's decision after it)`."""
+    out = []
+    for k, r in enumerate(replay_decisions(ks, kinds=["predraw", "draw"])):
+        after = {(d["seat"], d["step"]): d for d in r["decisions"] if d["kind"] == "draw"}
+        out += [(k, q, after[q["seat"], q["step"]]) for q in r["decisions"] if q["kind"] == "predraw"]
+    return out
+
+
+def test_predraw_is_the_draw_taken_back(games):
+    """A predraw entry per draw: the seat's decision after it (same step) less the drawn tile, the live wall one more,
+    its view without the tsumo; the 13 tiles' waits are those of the seat's response just before."""
+    _, _, ks = games
+    draws = _draws(ks)
+    assert len(draws) == sum(e["type"] == "tsumo" for ev in ks for e in ev)
+    reacts = {(k, d["seat"], d["step"]): d for k, r in enumerate(replay_decisions(ks, kinds=["react"]))
+              for d in r["decisions"]}
+    n_before = 0
+    for k, q, d in draws:
+        tsumo = ks[k][q["event"]]
+        assert (tsumo["type"], tsumo["actor"], tsumo["pai"]) == ("tsumo", q["seat"], q["pai"])
+        assert d["seat_events"][:-1] == q["seat_events"] and d["seat_events"][-1] == tsumo
+        a, b = _by_kind(q["obs"]), _by_kind(d["obs"])
+        ha, hb = a.pop("hands")[q["seat"]], b.pop("hands")[q["seat"]]
+        assert sorted(map(str, ha + [b["drawn_tile"]])) == sorted(map(str, hb)) and len(ha) + 3 * len(a["melds"][q["seat"]]) == 13
+        assert a.pop("drawable_count") == b.pop("drawable_count") + 1 == q["live"]
+        assert (a.pop("drawn_tile"), a.pop("_legal_actions")) == (None, [])
+        for x in ("drawn_tile", "_legal_actions", "waits", "is_tenpai"):
+            b.pop(x)
+        a.pop("waits"), a.pop("is_tenpai")
+        assert a == b
+        before = reacts.get((k, q["seat"], q["step"] - 1))
+        if before:
+            p, r = _by_kind(q["obs"]), _by_kind(before["obs"])
+            assert [p[x] for x in ("hands", "melds", "waits", "is_tenpai")] == [r[x] for x in ("hands", "melds", "waits", "is_tenpai")]
+            n_before += 1
+    assert n_before > 20 and any(q["rinshan"] for _, q, _ in draws) or not any(e["type"] == "ankan" for ev in ks for e in ev)
+
+
+def test_a_draw_redone_with_other_tiles(games):
+    """observations_after_draw: the logged tile gives the seat's decision after the draw; every tile the seat does not
+    see comes as the drawn tile (from another hand when the wall holds none), a tile it sees every copy of is refused;
+    a tsumo win is the logged one less its ura dora."""
+    _, _, ks = games
+    names = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + list("ESWNPFC")
+    name = lambda x: x if isinstance(x, str) else names[x]  # noqa: E731
+    draws = _draws(ks)
+    wins = [x for x in draws if x[2]["move"]["type"] == "hora"]
+    full = _full_set()
+    for k, q, d in random.Random(0).sample(draws, 8) + wins[:4]:
+        seen = _visible(q["seat_events"]) + Counter(name(t) for t in _by_kind(q["obs"])["hands"][q["seat"]])
+        tiles = [t for t in full if seen[t] < full[t]]
+        out = observations_after_draw(ks[k], q["event"], [q["pai"]] + tiles)
+        assert _by_kind(out[0]["obs"]) == _by_kind(d["obs"]) and out[0]["legal"] == d["legal"]
+        for t, o in zip(tiles, out[1:]):
+            assert name(_by_kind(o["obs"])["drawn_tile"]) == t == o["pai"]
+            assert (o["tsumo"] is not None) == any(m["type"] == "hora" for m in o["legal"])
+            assert o["tsumo"] is None or 33 not in o["tsumo"]["yaku"]
+        for t in (t for t in full if seen[t] >= full[t]):
+            with pytest.raises(ValueError, match="sees every"):
+                observations_after_draw(ks[k], q["event"], [t])
+    for k, q, d in wins:
+        hora = next(e for e in ks[k] if e["type"] == "hora")
+        w = observations_after_draw(ks[k], q["event"], [q["pai"]])[0]["tsumo"]
+        ura = 33 in hora["yaku"]
+        assert (w["fu"], w["yaku"]) == (hora["fu"], [y for y in hora["yaku"] if y != 33])
+        assert w["han"] < hora["han"] if ura else (w["han"], w["deltas"]) == (hora["han"], hora["deltas"])
+        assert w["ura_indicators"] == len(hora.get("ura_markers") or [])
+    assert wins
+    with pytest.raises(ValueError, match="is not a tsumo"):
+        observations_after_draw(ks[0], next(i for i, e in enumerate(ks[0]) if e["type"] == "dahai"), ["1m"])
+    with pytest.raises(ValueError, match="bad mjai tile"):
+        observations_after_draw(ks[0], draws[0][1]["event"], ["0m"])

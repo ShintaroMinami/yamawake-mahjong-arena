@@ -648,8 +648,8 @@ fn playout_replay(
     let ks = json_arg(&kyokus)?;
     let ks = ks.as_array().ok_or_else(|| PyValueError::new_err("kyokus must be a list"))?;
     let kinds = kinds.unwrap_or_default();
-    if let Some(k) = kinds.iter().find(|k| !matches!(k.as_str(), "draw" | "call" | "react")) {
-        return Err(PyValueError::new_err(format!("kinds holds {k:?} (draw, call, react)")));
+    if let Some(k) = kinds.iter().find(|k| !matches!(k.as_str(), "draw" | "call" | "react" | "predraw")) {
+        return Err(PyValueError::new_err(format!("kinds holds {k:?} (draw, call, react, predraw)")));
     }
     let filter = crate::playout::ReplayFilter { kinds, min_live, max_live };
     let out = py
@@ -667,6 +667,59 @@ fn playout_replay(
         })
         .map_err(PyValueError::new_err)?;
     Ok(serde_json::Value::Array(out).to_string())
+}
+
+/// `yamawake.playout.reaction_masks`: kyokus as a JSON list of event lists; per kyoku `{"masks": [[event, [4 bit
+/// masks]], ...]}` (`external::reaction_masks`) or `{"error"}`, as JSON, the kyokus in parallel.
+#[pyfunction]
+#[pyo3(signature = (kyokus, threads=None))]
+fn playout_reaction_masks(py: Python<'_>, kyokus: String, threads: Option<usize>) -> PyResult<String> {
+    use pyo3::exceptions::PyValueError;
+    use rayon::prelude::*;
+    use serde_json::json;
+    let ks = json_arg(&kyokus)?;
+    let ks = ks.as_array().ok_or_else(|| PyValueError::new_err("kyokus must be a list"))?;
+    let out = py
+        .allow_threads(|| {
+            on_threads(threads, || {
+                ks.par_iter()
+                    .map(|k| match k.as_array().ok_or("a kyoku is not a list of events".to_string())
+                        .and_then(|e| crate::external::reaction_masks(e)) {
+                        Ok(m) => json!({"masks": m}),
+                        Err(e) => json!({"error": e}),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(serde_json::Value::Array(out).to_string())
+}
+
+/// `yamawake.playout.observations_after_draw`: one kyoku's events as JSON, the draw's index there and the tiles; per
+/// tile `{"pai", "obs", "legal", "tsumo"}` (`external::observations_after_draw`), as JSON.
+#[pyfunction]
+fn playout_after_draw(py: Python<'_>, events: String, event: usize, tiles: Vec<String>) -> PyResult<String> {
+    use pyo3::exceptions::PyValueError;
+    use serde_json::json;
+    let ev = json_arg(&events)?;
+    let ev = ev.as_array().ok_or_else(|| PyValueError::new_err("events must be a list"))?;
+    let out = py.allow_threads(|| {
+        let ts: Vec<&str> = tiles.iter().map(String::as_str).collect();
+        crate::external::observations_after_draw(ev, event, &ts)?
+            .into_iter()
+            .map(|a| {
+                let tsumo = a.tsumo.map(|t| json!({"han": t.han, "fu": t.fu, "yaku": t.yaku, "yakuman": t.yakuman,
+                                                    "deltas": t.deltas, "ura_indicators": t.ura_indicators}));
+                Ok(json!({
+                    "pai": a.pai,
+                    "obs": a.obs.serialize_to_base64().map_err(|e| format!("obs serialize failed: {e:?}"))?,
+                    "legal": a.legal.into_iter().map(|m| m.mjai).collect::<Vec<_>>(),
+                    "tsumo": tsumo,
+                }))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    });
+    out.map(|v| serde_json::Value::Array(v).to_string()).map_err(PyValueError::new_err)
 }
 
 /// `yamawake.playout.seat_options`: positions as a JSON list and the in-loop bot (kind, config) of the seat; per
@@ -775,6 +828,8 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(playout_legal, m)?)?;
     m.add_function(wrap_pyfunction!(observation_legal, m)?)?;
     m.add_function(wrap_pyfunction!(playout_replay, m)?)?;
+    m.add_function(wrap_pyfunction!(playout_reaction_masks, m)?)?;
+    m.add_function(wrap_pyfunction!(playout_after_draw, m)?)?;
     m.add_function(wrap_pyfunction!(playout_seat_options, m)?)?;
     m.add_function(wrap_pyfunction!(playout_play_out, m)?)?;
     m.add_class::<SelfPlayLoop>()?;
