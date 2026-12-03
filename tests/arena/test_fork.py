@@ -71,3 +71,38 @@ def test_forks_play_in_the_loop_and_report_their_kyoku():
     while (batch := loop.collect()) is not None:
         _step(loop, batch)
     assert loop.done()
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_wall_seeds_replay_the_undrawn_tiles(split: bool):
+    loop = SelfPlayLoop([7], 2, split_wall=split)
+    for _ in range(20):
+        _step(loop, loop.collect())
+    while True:
+        batch = loop.collect()
+        g, s = batch["games"][0], batch["seats"][0]
+        legal = rv.Observation.deserialize_from_base64(batch["obs"][0]).legal_actions()
+        cuts = [mjai_action_spec(a) for a in legal if a.action_type == rv.ActionType.Discard][:2]
+        if len(cuts) == 2:
+            break
+        _step(loop, batch)
+    seeds = [None, 1, 2, 1]
+    forks = loop.fork(g, s, cuts, wall_seeds=seeds) + loop.fork(g, s, cuts)
+    assert len(forks) == 10
+    _step(loop, batch)
+    results = [None] * len(forks)
+    while any(r is None for r in results):
+        results = loop.fork_results(forks, events=True, release=False)
+        if any(r is None for r in results):
+            _step(loop, loop.collect())
+    for i, cut in enumerate(cuts):
+        r = results[4 * i:4 * i + 4]
+        assert [x["wall_seed"] for x in r] == seeds
+        assert all(tuple(x["action"]) == (cut[0], cut[1], sorted(cut[2])) for x in r)
+        assert r[0] == results[8 + i] and "wall" not in r[0]     # no seed: the plain fork
+        assert r[1] == r[3] and r[1]["events"] != r[2]["events"]
+        assert {"rinshan", "dora", "ura", "wall_queues" if split else "wall"} <= set(r[1]["wall"])
+    assert results[1]["wall"] == results[5]["wall"] != results[2]["wall"]
+    loop.release(forks)
+    with pytest.raises(OverflowError):
+        loop.fork(0, 0, cuts, wall_seeds=[-1])

@@ -105,8 +105,9 @@ pub(crate) fn tids_of(k: Kind) -> Vec<u8> {
     }
 }
 
-/// A splitmix64 stream: the seeded shuffle of a sample's unspecified tiles.
-struct Rng(u64);
+/// A splitmix64 stream: the seeded shuffle of a sample's unspecified tiles (and of a fork's unseen wall,
+/// `arena::LockstepLoop::fork`).
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -117,7 +118,7 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn shuffle<T>(&mut self, v: &mut [T]) {
+    pub(crate) fn shuffle<T>(&mut self, v: &mut [T]) {
         for i in (1..v.len()).rev() {
             v.swap(i, (self.next() % (i as u64 + 1)) as usize);
         }

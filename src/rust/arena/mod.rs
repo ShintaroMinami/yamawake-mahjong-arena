@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use riichienv_core::action::{Action, ActionType, Phase};
 use riichienv_core::rule::GameRule;
 use riichienv_core::state::GameState;
+use riichienv_core::state::wall::WallState;
 use serde_json::{Value, json};
 
 use crate::suzume::{SuzumeConfig, SeatMemo};
@@ -97,6 +98,59 @@ pub struct Branch {
     /// The fork's kyoku events before its move (its result's events start here) and the scores then.
     pub k0: usize,
     pub scores0: [i32; 4],
+    /// The seed its undrawn tiles were reshuffled with (`LockstepLoop::fork`), and the wall it started on.
+    pub reshuffled: Option<(u64, WallState)>,
+}
+
+/// The places of `wall.tiles` a shown dora indicator lies in (rinshan draws shift the dead wall to the front).
+fn shown_places(wall: &WallState) -> Vec<usize> {
+    (0..wall.dora_indicators.len()).map(|i| 4 + 2 * i - usize::from(wall.rinshan_draw_count)).collect()
+}
+
+/// Reshuffle the tiles no one has drawn or seen: the live wall (or the per-seat queues, each keeping its length)
+/// and the dead wall but the dora indicators shown. The tiles are sorted by id before the seeded shuffle, so the
+/// result depends on their set, the places to fill and the seed, not on the order they lay in.
+fn reshuffle(wall: &mut WallState, seed: u64) {
+    let shown = shown_places(wall);
+    debug_assert!(shown.iter().zip(&wall.dora_indicators).all(|(&i, &d)| wall.tiles[i] == d));
+    let WallState { tiles, split_queues, .. } = wall;
+    let mut places: Vec<&mut u8> = tiles
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(i, t)| (!shown.contains(&i)).then_some(t))
+        .chain(split_queues.iter_mut().flatten().flatten())
+        .collect();
+    let mut pool: Vec<u8> = places.iter().map(|t| **t).collect();
+    pool.sort_unstable();
+    crate::playout::Rng(seed).shuffle(&mut pool);
+    for (place, t) in places.iter_mut().zip(pool) {
+        **place = t;
+    }
+}
+
+/// A wall's undrawn tiles as a `play_out` sample gives them, each list in the order drawn or shown: `wall` (the
+/// live draws left) and `undrawn` (the live tiles kans cut off), or `wall_queues` (per seat; kans cut off none of
+/// them in particular), and `rinshan`, `dora` (the indicators not shown yet) and `ura`.
+fn wall_value(wall: &WallState) -> Value {
+    use crate::playout::{kind_name, kind_of_tid};
+    let names = |v: &mut dyn Iterator<Item = u8>| v.map(|t| kind_name(kind_of_tid(t))).collect::<Vec<_>>();
+    let r = usize::from(wall.rinshan_draw_count);
+    let dead = |first: usize, n: usize| (first..).step_by(2).take(n).map(|i| wall.tiles[i - r]);
+    let shown = wall.dora_indicators.len();
+    let mut out = json!({
+        "rinshan": names(&mut wall.tiles[..4 - r].iter().copied()),
+        "dora": names(&mut dead(4 + 2 * shown, 5 - shown)),
+        "ura": names(&mut dead(5, 5)),
+    });
+    if let Some(queues) = &wall.split_queues {
+        out["wall_queues"] = json!(queues.iter().map(|q| names(&mut q.iter().rev().copied())).collect::<Vec<_>>());
+    } else {
+        let live: Vec<u8> = wall.tiles[14 - r..].iter().rev().copied().collect();
+        let (draws, cut) = live.split_at(usize::from(wall.drawable_count));
+        out["wall"] = json!(names(&mut draws.iter().copied()));
+        out["undrawn"] = json!(names(&mut cut.iter().copied()));
+    }
+    out
 }
 
 impl GameSlot {
@@ -215,7 +269,7 @@ impl GameSlot {
             bot_nanos: [0; 4],
             work_nanos: 0,
             held,
-            branch: Some(Branch { parent, seat, action, k0: kyoku_events.len(), scores0 }),
+            branch: Some(Branch { parent, seat, action, k0: kyoku_events.len(), scores0, reshuffled: None }),
             kyoku_events,
             released: false,
             lean: !history,
@@ -253,6 +307,9 @@ impl GameSlot {
         self.auto_actions.clear();
         self.held.clear();
         self.lean = false;
+        if let Some(b) = &mut self.branch {
+            b.reshuffled = None;
+        }
     }
 
     /// Swap the seats' suzume memos with `memos` (`playout` carries the caches from one play-out to the next).
@@ -660,7 +717,20 @@ impl LockstepLoop {
     /// decisions carry over. The parent is not changed. A fork depends only on the parent's state, its action and the
     /// agents' moves; with `split_wall` every seat draws from its own queue, so a call in one fork does not shift
     /// another seat's draws (sibling forks share every seat's next draws, unless a queue runs dry).
-    pub fn fork(&mut self, game: usize, seat: u8, actions: &[ActionSpec]) -> Result<Vec<usize>, String> {
+    ///
+    /// One game per action and entry of `wall_seeds` is made (action 0 on every wall, action 1 on every wall, ...).
+    /// `None` is the parent's own wall; a seed reshuffles what no one has drawn or seen at the fork point (`reshuffle`:
+    /// the live wall or the per-seat queues, the rinshan tiles, the dora and ura indicators not shown). The hands,
+    /// discards, melds, shown indicators and the number of draws left (with `split_wall` each queue's length) stay.
+    /// The wall depends on the seed and the unseen tiles alone, so the same seed gives every action of a decision the
+    /// same wall.
+    pub fn fork(
+        &mut self,
+        game: usize,
+        seat: u8,
+        actions: &[ActionSpec],
+        wall_seeds: &[Option<u64>],
+    ) -> Result<Vec<usize>, String> {
         let p = self
             .pending
             .iter()
@@ -671,10 +741,18 @@ impl LockstepLoop {
             .map(|a| legal_action(&p.legal, a).ok_or_else(|| format!("action {a:?} is not legal for game {game} seat {seat}")))
             .collect::<Result<Vec<_>, _>>()?;
         let history = !self.bot_seats[game].is_empty();
-        let forks: Vec<GameSlot> = moves
-            .into_iter()
-            .map(|a| self.slots[game].branch_off(game, seat, a, history))
-            .collect::<Result<_, _>>()?;
+        let mut forks: Vec<GameSlot> = Vec::with_capacity(moves.len() * wall_seeds.len());
+        for a in moves {
+            for &wall_seed in wall_seeds {
+                let mut f = self.slots[game].branch_off(game, seat, a.clone(), history)?;
+                if let Some(s) = wall_seed {
+                    reshuffle(&mut f.state.wall, s);
+                    let wall = f.state.wall.clone();
+                    f.branch.as_mut().expect("a fork").reshuffled = Some((s, wall));
+                }
+                forks.push(f);
+            }
+        }
         let bots = self.bot_seats[game].clone();
         Ok(forks
             .into_iter()
@@ -694,8 +772,9 @@ impl LockstepLoop {
     }
 
     /// The result of fork `game` once its kyoku has ended, `None` while it plays: `playout::kyoku_result` from the
-    /// fork's move on (with `events`, the kyoku's events from that move on), plus `parent`, `seat` and `action` (its
-    /// exact spec).
+    /// fork's move on (with `events`, the kyoku's events from that move on), plus `parent`, `seat`, `action` (its
+    /// exact spec) and `wall_seed` (`null` on the parent's wall), and with a seed `wall`, the undrawn tiles it
+    /// started on (`wall_value`).
     pub fn fork_result(&self, game: usize, events: bool) -> Result<Option<Value>, String> {
         let slot = self.slots.get(game).ok_or_else(|| format!("no game {game}"))?;
         let b = slot.branch.as_ref().ok_or_else(|| format!("game {game} is not a fork"))?;
@@ -711,6 +790,10 @@ impl LockstepLoop {
         out["parent"] = json!(b.parent);
         out["seat"] = json!(b.seat);
         out["action"] = json!([b.action.action_type as u8, b.action.tile, consume]);
+        out["wall_seed"] = json!(b.reshuffled.as_ref().map(|(s, _)| s));
+        if let Some((_, wall)) = &b.reshuffled {
+            out["wall"] = wall_value(wall);
+        }
         Ok(Some(out))
     }
 

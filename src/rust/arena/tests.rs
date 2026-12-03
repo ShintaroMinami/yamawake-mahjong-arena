@@ -106,7 +106,7 @@ fn a_fork_of_the_parents_own_move_replays_its_kyoku() {
         let (g, seat) = (batch.games[r], batch.seats[r]);
         let own = spec(&policy(&batch.obs[r]));
         let from = lp.slots[g].state.mjai_log.len();
-        let forks = lp.fork(g, seat, &[own.clone(), own]).unwrap();
+        let forks = lp.fork(g, seat, &[own.clone(), own], &[None]).unwrap();
         assert_eq!(forks, [2, 3]);
         // A fork holds no log before its fork point.
         assert!(lp.slots[forks[0]].state.mjai_log.is_empty());
@@ -154,7 +154,7 @@ fn sibling_forks_share_each_seats_draws_under_split_walls() {
         let legal = legal_of(&batch.obs[r]);
         let pon = legal.iter().find(|a| a.action_type == ActionType::Pon).unwrap();
         let pass = legal.iter().find(|a| a.action_type == ActionType::Pass).unwrap();
-        let forks = lp.fork(batch.games[r], batch.seats[r], &[spec(pon), spec(pass)]).unwrap();
+        let forks = lp.fork(batch.games[r], batch.seats[r], &[spec(pon), spec(pass)], &[None]).unwrap();
         apply_policy(&mut lp, &batch);
         let res = finish(&mut lp, &forks);
         let (a, b) = (draws(&res[0]), draws(&res[1]));
@@ -176,7 +176,7 @@ fn the_other_deciders_of_the_tick_are_asked_again() {
     let g = batch.games[r];
     let rows: Vec<usize> = (0..batch.games.len()).filter(|&i| batch.games[i] == g).collect();
     let (seat, other) = (batch.seats[rows[0]], batch.seats[rows[1]]);
-    let fork = lp.fork(g, seat, &[spec(&policy(&batch.obs[rows[0]]))]).unwrap()[0];
+    let fork = lp.fork(g, seat, &[spec(&policy(&batch.obs[rows[0]]))], &[None]).unwrap()[0];
     apply_policy(&mut lp, &batch);
     let next = lp.collect().unwrap().unwrap();
     let mine: Vec<usize> = (0..next.games.len()).filter(|&i| next.games[i] == fork).collect();
@@ -194,7 +194,7 @@ fn a_fork_of_a_fork_replays_it() {
             n += 1;
             n > 20
         });
-        let first = lp.fork(batch.games[r], batch.seats[r], &[spec(&policy(&batch.obs[r]))]).unwrap()[0];
+        let first = lp.fork(batch.games[r], batch.seats[r], &[spec(&policy(&batch.obs[r]))], &[None]).unwrap()[0];
         apply_policy(&mut lp, &batch);
         // Some ticks into the fork, fork it with its own move.
         let mut n = 0;
@@ -202,7 +202,7 @@ fn a_fork_of_a_fork_replays_it() {
             n += usize::from(b.games[r] == first);
             b.games[r] == first && n > 8
         });
-        let second = lp.fork(first, batch.seats[r], &[spec(&policy(&batch.obs[r]))]).unwrap()[0];
+        let second = lp.fork(first, batch.seats[r], &[spec(&policy(&batch.obs[r]))], &[None]).unwrap()[0];
         apply_policy(&mut lp, &batch);
         let res = finish(&mut lp, &[first, second]);
         assert_eq!(res[0]["scores"], res[1]["scores"]);
@@ -219,8 +219,8 @@ fn released_forks_free_their_index_and_take_no_decisions() {
     let batch = lp.collect().unwrap().unwrap();
     let (g, seat) = (batch.games[0], batch.seats[0]);
     let own = spec(&policy(&batch.obs[0]));
-    assert!(lp.fork(g, seat + 1, std::slice::from_ref(&own)).is_err(), "no decision of that seat");
-    let forks = lp.fork(g, seat, &[own.clone(), own.clone()]).unwrap();
+    assert!(lp.fork(g, seat + 1, std::slice::from_ref(&own), &[None]).is_err(), "no decision of that seat");
+    let forks = lp.fork(g, seat, &[own.clone(), own.clone()], &[None]).unwrap();
     assert_eq!(forks, [1, 2]);
     assert!(lp.release(&[0]).is_err(), "a main game");
     assert!(lp.fork_result(0, false).is_err(), "not a fork");
@@ -233,9 +233,159 @@ fn released_forks_free_their_index_and_take_no_decisions() {
     assert!(batch.games.contains(&2));
     let (r, g) = (0, batch.games[0]);
     assert!(lp.release(&[2]).is_err(), "a fork with a decision pending");
-    let again = lp.fork(g, batch.seats[r], &[spec(&policy(&batch.obs[r]))]).unwrap();
+    let again = lp.fork(g, batch.seats[r], &[spec(&policy(&batch.obs[r]))], &[None]).unwrap();
     assert_eq!(again, [1], "the freed index serves the next fork");
     apply_policy(&mut lp, &batch);
     let res = finish(&mut lp, &[1, 2]);
     assert!(res.iter().all(|x| x["end"] == "hora" || x["end"] == "ryukyoku"));
+}
+
+/// What a reshuffle must keep: the four hands, the shown indicators, the draws left and the lengths of the live wall
+/// and the queues; and the undrawn tiles as a sorted set.
+fn kept(lp: &LockstepLoop, game: usize) -> (Vec<Vec<u8>>, Vec<u8>, u8, usize, Vec<usize>, Vec<u8>) {
+    let st = &lp.slots[game].state;
+    let w = &st.wall;
+    let queues = w.split_queues.clone().unwrap_or_default();
+    let mut undrawn: Vec<u8> = w.tiles.iter().chain(queues.iter().flatten()).copied().collect();
+    undrawn.sort_unstable();
+    (
+        st.players.iter().map(|p| p.hand.clone()).collect(),
+        w.dora_indicators.clone(),
+        w.drawable_count,
+        w.tiles.len(),
+        queues.iter().map(Vec::len).collect(),
+        undrawn,
+    )
+}
+
+/// The undrawn tiles in place: the dead and live wall, then the queues.
+fn layout(lp: &LockstepLoop, game: usize) -> (Vec<u8>, Option<[Vec<u8>; 4]>) {
+    let w = &lp.slots[game].state.wall;
+    (w.tiles.clone(), w.split_queues.clone())
+}
+
+#[test]
+fn a_wall_seed_reshuffles_the_undrawn_tiles_alone() {
+    let with_bots = vec![(1, Bot::Rulebot(RulebotConfig::default()))];
+    for (split, bots) in [(false, Vec::new()), (true, Vec::new()), (true, with_bots)] {
+        let mut lp = new_loop(&[61], split, bots);
+        let mut n = 0;
+        let (batch, r) = collect_until(&mut lp, |r, b, _| {
+            n += 1;
+            n > 25 && legal_of(&b.obs[r]).iter().filter(|a| a.action_type == ActionType::Discard).count() > 1
+        });
+        let (g, seat) = (batch.games[r], batch.seats[r]);
+        let cuts: Vec<ActionSpec> =
+            legal_of(&batch.obs[r]).iter().filter(|a| a.action_type == ActionType::Discard).take(2).map(spec).collect();
+        let before = (kept(&lp, g), layout(&lp, g));
+        // Two actions on (the parent's wall, seed 1, seed 2, seed 1 again).
+        let f = lp.fork(g, seat, &cuts, &[None, Some(1), Some(2), Some(1)]).unwrap();
+        assert_eq!(f, (1..9).collect::<Vec<_>>());
+        for &x in &f {
+            assert_eq!(kept(&lp, x), before.0, "split {split}");
+        }
+        assert_eq!((kept(&lp, g), layout(&lp, g)), before, "the parent");
+        assert_eq!(layout(&lp, f[0]), before.1, "no seed");
+        for i in 0..4 {
+            assert_eq!(layout(&lp, f[i]), layout(&lp, f[4 + i]), "the same wall for both actions");
+        }
+        assert_eq!(layout(&lp, f[1]), layout(&lp, f[3]));
+        let walls: std::collections::HashSet<_> = f[..3].iter().map(|&x| layout(&lp, x)).collect();
+        assert_eq!(walls.len(), 3, "the parent's wall and the seeds' differ");
+        // The shown indicators lie where they were; everything else may move.
+        let shown = super::shown_places(&lp.slots[f[1]].state.wall);
+        assert!(shown.iter().all(|&i| layout(&lp, f[1]).0[i] == before.1.0[i]));
+        // Without seeds `fork` is as before.
+        let plain_forks = lp.fork(g, seat, &cuts, &[None]).unwrap();
+        assert_eq!(layout(&lp, plain_forks[0]), before.1);
+        apply_policy(&mut lp, &batch);
+        let all: Vec<usize> = f.iter().chain(&plain_forks).copied().collect();
+        let res = finish(&mut lp, &all);
+        assert_eq!(res[1], res[3], "the same seed and action");
+        assert_eq!(res[5], res[7]);
+        assert_ne!(draws(&res[1]), draws(&res[2]), "another seed");
+        assert_ne!(draws(&res[1]), draws(&res[0]));
+        assert_eq!((&res[0], &res[4]), (&res[8], &res[9]), "no seed: the plain fork");
+        assert!(res[0]["wall_seed"].is_null() && res[0].get("wall").is_none());
+        assert_eq!(res[2]["wall_seed"], 2);
+        // The reported wall is the one played: the first draws are its first tiles.
+        let w = &res[1]["wall"];
+        let d = draws(&res[1]);
+        if split {
+            for s in 0..4 {
+                let q: Vec<String> = w["wall_queues"][s].as_array().unwrap().iter().map(|x| x.as_str().unwrap().into()).collect();
+                assert!(prefix_of_each_other(&d[s], &q), "seat {s}: {:?} vs {q:?}", d[s]);
+            }
+        } else {
+            let first = res[1]["events"].as_array().unwrap().iter().find(|e| e["type"] == "tsumo").unwrap();
+            assert_eq!(first["pai"], w["wall"][0]);
+            assert_eq!(w["wall"].as_array().unwrap().len(), usize::from(before.0.2));
+        }
+    }
+}
+
+#[test]
+fn a_reshuffle_after_kans_keeps_the_shown_indicators_and_draws_the_reported_wall() {
+    // Every kan offered is made, so that a kyoku soon holds one.
+    for split in [false, true] {
+        let seeds: Vec<u64> = (100..140).collect();
+        let mut lp = new_loop(&seeds, split, Vec::new());
+        let kan = |o: &str| {
+            legal_of(o).into_iter().find(|a| {
+                matches!(a.action_type, ActionType::Ankan | ActionType::Daiminkan | ActionType::Kakan)
+            })
+        };
+        let (batch, r) = loop {
+            let batch = lp.collect().unwrap().expect("a kan before the games end");
+            // A draw decision of a kyoku with a kan made, where another kan can be made.
+            let hit = (0..batch.games.len()).find(|&r| {
+                lp.slots[batch.games[r]].state.wall.rinshan_draw_count > 0 && kan(&batch.obs[r]).is_some()
+            });
+            if let Some(r) = hit {
+                break (batch, r);
+            }
+            let specs: Vec<ActionSpec> =
+                batch.obs.iter().map(|o| spec(&kan(o).unwrap_or_else(|| policy(o)))).collect();
+            lp.apply(&specs).unwrap();
+        };
+        let (g, seat) = (batch.games[r], batch.seats[r]);
+        let before = (kept(&lp, g), layout(&lp, g));
+        let k = spec(&kan(&batch.obs[r]).unwrap());
+        let f = lp.fork(g, seat, std::slice::from_ref(&k), &[Some(9), Some(10)]).unwrap();
+        for &x in &f {
+            assert_eq!(kept(&lp, x), before.0, "split {split}");
+            let w = &lp.slots[x].state.wall;
+            let places = super::shown_places(w);
+            assert_eq!(places.iter().map(|&i| w.tiles[i]).collect::<Vec<_>>(), w.dora_indicators);
+        }
+        apply_policy(&mut lp, &batch);
+        for res in finish(&mut lp, &f) {
+            let events = res["events"].as_array().unwrap();
+            let w = &res["wall"];
+            // The kan's rinshan draw and the dora shown after the fork come from the reported dead wall.
+            let rinshan: Vec<&Value> =
+                events.iter().filter(|e| e["type"] == "tsumo" && e.get("rinshan").is_some()).map(|e| &e["pai"]).collect();
+            let dora: Vec<&Value> = events.iter().filter(|e| e["type"] == "dora").map(|e| &e["dora_marker"]).collect();
+            assert!(!rinshan.is_empty() && rinshan.iter().enumerate().all(|(i, t)| **t == w["rinshan"][i]), "split {split}");
+            assert!(dora.iter().enumerate().all(|(i, t)| **t == w["dora"][i]), "split {split}");
+            assert_eq!(w["ura"].as_array().unwrap().len(), 5);
+            if !split {
+                let n = usize::from(before.0.2);
+                let cut = w["undrawn"].as_array().unwrap().len();
+                assert_eq!((w["wall"].as_array().unwrap().len(), cut), (n, 4 - w["rinshan"].as_array().unwrap().len()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reshuffled_wall_does_not_depend_on_the_order_it_had() {
+    // Sorted before the shuffle: from any order of the same unseen tiles, one seed gives one wall.
+    let lp = new_loop(&[71], true, Vec::new());
+    let mut a = lp.slots[0].state.wall.clone();
+    let mut b = a.clone();
+    super::reshuffle(&mut b, 5);
+    super::reshuffle(&mut b, 6);
+    super::reshuffle(&mut a, 6);
+    assert_eq!((a.tiles, a.split_queues), (b.tiles, b.split_queues));
 }

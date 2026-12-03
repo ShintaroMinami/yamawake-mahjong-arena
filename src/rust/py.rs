@@ -268,14 +268,19 @@ impl SelfPlayLoop {
 
     /// Fork game `game` at the decision of `seat` that the last collect() returned, before apply(): one new game per
     /// exact (action_type, tile, consume_tiles) in `actions`, their indices returned in order (`LockstepLoop::fork`).
-    /// Each fork plays its action, then the rest of its kyoku through collect() / apply() like any game.
-    fn fork(&mut self, game: usize, seat: u8, actions: Vec<(u8, Option<u8>, Vec<u8>)>) -> PyResult<Vec<usize>> {
-        self.inner.fork(game, seat, &actions).map_err(pyo3::exceptions::PyValueError::new_err)
+    /// Each fork plays its action, then the rest of its kyoku through collect() / apply() like any game. With
+    /// `wall_seeds`, one game per action and seed (action 0 on every seed, action 1 on every seed, ...): a seed
+    /// reshuffles the tiles no one has drawn or seen, None keeps the parent's wall (`LockstepLoop::fork`).
+    #[pyo3(signature = (game, seat, actions, wall_seeds=None))]
+    fn fork(&mut self, game: usize, seat: u8, actions: Vec<(u8, Option<u8>, Vec<u8>)>,
+            wall_seeds: Option<Vec<Option<u64>>>) -> PyResult<Vec<usize>> {
+        let wall_seeds = wall_seeds.unwrap_or_else(|| vec![None]);
+        self.inner.fork(game, seat, &actions, &wall_seeds).map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     /// Per fork in `games`: its result once its kyoku has ended (a dict: end, delta, scores, kyotaku, honba, renchan,
-    /// hora, ryukyoku, parent, seat, action, and with `events` the kyoku's events from the fork's move on), None while
-    /// it plays. With `release`, the forks with a result are released (`release`).
+    /// hora, ryukyoku, parent, seat, action, wall_seed, with a seed `wall` = the undrawn tiles it started on, and with
+    /// `events` the kyoku's events from the fork's move on), None while it plays. With `release`, the forks with a result are released (`release`).
     #[pyo3(signature = (games, events=false, release=true))]
     fn fork_results<'py>(&mut self, py: Python<'py>, games: Vec<usize>, events: bool, release: bool)
             -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
