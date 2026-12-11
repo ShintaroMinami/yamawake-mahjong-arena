@@ -53,7 +53,7 @@ def play_games(seeds: list[int], seat_maps: list[tuple[int, ...]], agents: list,
                progress: Callable[[int, int, int], None] | None = None,
                traces: list | None = None, timing: list | None = None,
                on_logs: Callable[[list[list[str]]], None] | None = None,
-               a1_options: list | None = None, game_rule: str = "tenhou"
+               a1_options: list | None = None, game_rule: str = "tenhou", karaten_in_hand: bool = False
                ) -> tuple[list[list[int]], list[list[str]]]:
     """Play every game to the end.
 
@@ -91,6 +91,9 @@ def play_games(seeds: list[int], seat_maps: list[tuple[int, ...]], agents: list,
             whatever plays it, over decisions, then over kyoku.
         game_rule: The table rule, `"tenhou"` (default) or `"mjsoul"`
             (`rules.GAME_RULES`).
+        karaten_in_hand: Count a wait on the fifth copy of a tile type held
+            four times in the hand as tenpai (riichi and the exhaustive-draw
+            tenpai; off by default, as in Mahjong Soul).
 
     Returns:
         `(scores, logs)`: final points per game (4 each), and the logs (empty
@@ -113,7 +116,7 @@ def play_games(seeds: list[int], seat_maps: list[tuple[int, ...]], agents: list,
         loop = SelfPlayLoop(
             seeds[lo:hi], game_mode, bot_seats,
             wall_tables=None if wall_blobs is None else wall_blobs[lo:hi],
-            split_wall=split_wall, game_rule=game_rule)
+            split_wall=split_wall, game_rule=game_rule, karaten_in_hand=karaten_in_hand)
         # One tracker per (game, seat) on the observation lane: the core hands
         # out each seat's new events once, and never again.
         trackers = {(g, s): SeatTracker(getattr(agents[m[s]], "reducer_factory", None))

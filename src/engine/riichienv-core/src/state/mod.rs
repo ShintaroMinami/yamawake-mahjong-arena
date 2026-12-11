@@ -246,7 +246,7 @@ impl GameState {
             self.players[pid].hand.clone(),
             self.players[pid].melds.clone(),
         );
-        let waits = calc.get_waits_u8();
+        let waits = calc.get_waits_u8_with(self.rule.karaten_in_hand);
         let is_tenpai = !waits.is_empty();
 
         let melds: [Vec<Meld>; 4] = std::array::from_fn(|i| self.players[i].melds.clone());
@@ -1959,7 +1959,7 @@ impl GameState {
             for (i, p) in self.players.iter().enumerate() {
                 let calc =
                     crate::hand_evaluator::HandEvaluator::new(p.hand.clone(), p.melds.clone());
-                if calc.is_tenpai() {
+                if calc.is_tenpai_with(self.rule.karaten_in_hand) {
                     tenpai[i] = true;
                 }
             }

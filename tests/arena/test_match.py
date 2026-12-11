@@ -263,3 +263,11 @@ def test_the_game_rule_is_tenhou_by_default_and_recorded(one_vs_three):
     assert m.protocol["game_rule"] == "mjsoul" and m.games == 8
     with pytest.raises(ValueError, match="unknown game rule"):
         play_games([1], [(0, 0, 0, 0)], [rb], game_rule="tenhou-ish")
+
+
+def test_karaten_in_hand_is_off_by_default_and_recorded_when_on(one_vs_three):
+    r, _ = one_vs_three
+    assert "karaten_in_hand" not in r.protocol
+    rb = RulebotAgent()
+    m = run_match([rb, rb, rb, rb], walls=1, karaten_in_hand=True)
+    assert m.protocol["karaten_in_hand"] is True and m.games == 4

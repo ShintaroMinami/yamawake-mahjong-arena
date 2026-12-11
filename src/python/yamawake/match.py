@@ -473,7 +473,8 @@ def run_match(players: list, walls: int | None = None,
               out: str | Path | None = None,
               save_scores: str | Path | None = None, progress=None,
               single_kyoku: bool = False, play_stats: bool = False,
-              game_rule: str = "tenhou", record_format: str = "mjai") -> MatchResult:
+              game_rule: str = "tenhou", record_format: str = "mjai",
+              karaten_in_hand: bool = False) -> MatchResult:
     """Play `walls` x 4 hanchan (x 2 for a 2v2) and return every slot's standing.
 
     Args:
@@ -537,6 +538,10 @@ def run_match(players: list, walls: int | None = None,
         game_rule: The table rule the games are played by, `"tenhou"`
             (default) or `"mjsoul"` (`rules.GAME_RULES`); recorded as the
             protocol's `game_rule`. The settlement is `rule` either way.
+        karaten_in_hand: Count a wait on the fifth copy of a tile type held
+            four times in the hand as tenpai (riichi and the exhaustive-draw
+            tenpai). Off by default, as in Mahjong Soul; every other
+            karaten is tenpai either way. Recorded in the protocol when on.
 
     Returns:
         A `MatchResult`.
@@ -575,7 +580,7 @@ def run_match(players: list, walls: int | None = None,
                               want_logs=record_logs is not None or single_kyoku,
                               progress=progress, traces=traces, timing=timing,
                               on_logs=(lambda ls: counts.append(play_counts(ls))) if play_stats else None,
-                              a1_options=options, game_rule=game_rule)
+                              a1_options=options, game_rule=game_rule, karaten_in_hand=karaten_in_hand)
     seconds, cpu_seconds = time.time() - t0, time.process_time() - c0
 
     scores = np.array(scores, dtype=np.int64)                 # (games, 4) by SEAT
@@ -595,6 +600,8 @@ def run_match(players: list, walls: int | None = None,
 
     protocol = {**plan.protocol, "split_wall": split_wall, "game_mode": game_mode, "rule": rule_label(rule),
                 "game_rule": game_rule}
+    if karaten_in_hand:
+        protocol["karaten_in_hand"] = True
     if not rotate:
         protocol.update(rotate=False, seat_cycle=cycle)
     kyoku = None

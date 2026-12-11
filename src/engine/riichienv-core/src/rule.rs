@@ -42,6 +42,14 @@ pub struct GameRule {
     /// game of rounds go to first place (Tenhou, MJSoul); off, to nobody.
     #[serde(default)]
     pub leftover_sticks_to_top: bool,
+    /// yamawake patch: a wait on the fifth copy of a tile type the hand
+    /// holds all four of counts as tenpai (riichi, the riichi discard, the
+    /// exhaustive-draw tenpai and the observation's waits; Hora-jan); off,
+    /// it does not (MJSoul, riichienv's stock rule; both tables' default). A wait on a
+    /// type whose copies are partly in the seat's melds (an ankan) is
+    /// tenpai either way.
+    #[serde(default)]
+    pub karaten_in_hand: bool,
 }
 
 impl Default for GameRule {
@@ -69,6 +77,7 @@ impl GameRule {
             extension_renchan_plays_on: true,
             extension_multi_ron_renchan_plays_on: true,
             leftover_sticks_to_top: true,
+            karaten_in_hand: false,
         }
     }
 
@@ -90,6 +99,7 @@ impl GameRule {
             extension_renchan_plays_on: false,
             extension_multi_ron_renchan_plays_on: true,
             leftover_sticks_to_top: true,
+            karaten_in_hand: false,
         }
     }
 }
@@ -98,7 +108,7 @@ impl GameRule {
 #[pymethods]
 impl GameRule {
     #[new]
-    #[pyo3(signature = (allows_ron_on_ankan_for_kokushi_musou=false, is_kokushi_musou_13machi_double=false, is_suuankou_tanki_double=false, is_junsei_chuurenpoutou_double=false, is_daisuushii_double=false, yakuman_pao_is_liability_only=false, sanchaho_is_draw=false, kuikae_forbidden=true, abortive_draw_plays_on=false, nagashi_renchan_on_tenpai=false, extension_renchan_plays_on=false, extension_multi_ron_renchan_plays_on=false, leftover_sticks_to_top=false))]
+    #[pyo3(signature = (allows_ron_on_ankan_for_kokushi_musou=false, is_kokushi_musou_13machi_double=false, is_suuankou_tanki_double=false, is_junsei_chuurenpoutou_double=false, is_daisuushii_double=false, yakuman_pao_is_liability_only=false, sanchaho_is_draw=false, kuikae_forbidden=true, abortive_draw_plays_on=false, nagashi_renchan_on_tenpai=false, extension_renchan_plays_on=false, extension_multi_ron_renchan_plays_on=false, leftover_sticks_to_top=false, karaten_in_hand=false))]
     #[allow(clippy::too_many_arguments)]
     pub fn py_new(
         allows_ron_on_ankan_for_kokushi_musou: bool,
@@ -114,6 +124,7 @@ impl GameRule {
         extension_renchan_plays_on: bool,
         extension_multi_ron_renchan_plays_on: bool,
         leftover_sticks_to_top: bool,
+        karaten_in_hand: bool,
     ) -> Self {
         Self {
             allows_ron_on_ankan_for_kokushi_musou,
@@ -129,6 +140,7 @@ impl GameRule {
             extension_renchan_plays_on,
             extension_multi_ron_renchan_plays_on,
             leftover_sticks_to_top,
+            karaten_in_hand,
         }
     }
 
@@ -146,7 +158,7 @@ impl GameRule {
 
     fn __repr__(&self) -> String {
         format!(
-            "GameRule(allows_ron_on_ankan_for_kokushi_musou={}, is_kokushi_musou_13machi_double={}, is_suuankou_tanki_double={}, is_junsei_chuurenpoutou_double={}, is_daisuushii_double={}, yakuman_pao_is_liability_only={}, sanchaho_is_draw={}, kuikae_forbidden={}, abortive_draw_plays_on={}, nagashi_renchan_on_tenpai={}, extension_renchan_plays_on={}, extension_multi_ron_renchan_plays_on={}, leftover_sticks_to_top={})",
+            "GameRule(allows_ron_on_ankan_for_kokushi_musou={}, is_kokushi_musou_13machi_double={}, is_suuankou_tanki_double={}, is_junsei_chuurenpoutou_double={}, is_daisuushii_double={}, yakuman_pao_is_liability_only={}, sanchaho_is_draw={}, kuikae_forbidden={}, abortive_draw_plays_on={}, nagashi_renchan_on_tenpai={}, extension_renchan_plays_on={}, extension_multi_ron_renchan_plays_on={}, leftover_sticks_to_top={}, karaten_in_hand={})",
             self.allows_ron_on_ankan_for_kokushi_musou,
             self.is_kokushi_musou_13machi_double,
             self.is_suuankou_tanki_double,
@@ -159,7 +171,8 @@ impl GameRule {
             self.nagashi_renchan_on_tenpai,
             self.extension_renchan_plays_on,
             self.extension_multi_ron_renchan_plays_on,
-            self.leftover_sticks_to_top
+            self.leftover_sticks_to_top,
+            self.karaten_in_hand
         )
     }
 }

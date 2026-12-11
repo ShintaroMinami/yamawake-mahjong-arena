@@ -236,13 +236,19 @@ impl HandEvaluator {
     }
 
     pub fn is_tenpai(&self) -> bool {
+        self.is_tenpai_with(false)
+    }
+
+    /// yamawake patch: `is_tenpai`, with `karaten_in_hand` (`GameRule::karaten_in_hand`)
+    /// also trying a fifth copy of a type the hand holds all four of.
+    pub fn is_tenpai_with(&self, karaten_in_hand: bool) -> bool {
         let current_total: u8 = self.hand.counts.iter().sum::<u8>() + (self.melds.len() as u8 * 3);
         if current_total != 13 {
             return false;
         }
         let mut hand_14 = self.hand.clone();
         for i in 0..crate::types::TILE_MAX {
-            if hand_14.counts[i] < 4 {
+            if hand_14.counts[i] < 4 || (karaten_in_hand && hand_14.counts[i] == 4) {
                 hand_14.add(i as u8);
                 if agari::is_agari(&mut hand_14) {
                     return true;
@@ -254,6 +260,12 @@ impl HandEvaluator {
     }
 
     pub fn get_waits_u8(&self) -> Vec<u8> {
+        self.get_waits_u8_with(false)
+    }
+
+    /// yamawake patch: `get_waits_u8`, with `karaten_in_hand` (`GameRule::karaten_in_hand`)
+    /// also trying a fifth copy of a type the hand holds all four of.
+    pub fn get_waits_u8_with(&self, karaten_in_hand: bool) -> Vec<u8> {
         let mut waits = Vec::new();
         let current_total: u8 = self.hand.counts.iter().sum::<u8>() + (self.melds.len() as u8 * 3);
         if current_total != 13 {
@@ -261,7 +273,7 @@ impl HandEvaluator {
         }
         let mut hand_14 = self.hand.clone();
         for i in 0..crate::types::TILE_MAX {
-            if hand_14.counts[i] < 4 {
+            if hand_14.counts[i] < 4 || (karaten_in_hand && hand_14.counts[i] == 4) {
                 hand_14.add(i as u8);
                 if crate::agari::is_agari(&mut hand_14) {
                     waits.push(i as u8);

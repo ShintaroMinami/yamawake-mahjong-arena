@@ -166,9 +166,12 @@ pub fn score_wins(obs: &Observation, kyoku_events: &[Value], tiles: &[&str], tsu
         .collect()
 }
 
-/// The tile types (0..34) the seat's 13 tiles wait on, those it holds all four of (hand and melds) left out: a hand
-/// waiting only on such tiles is not tenpai.
-pub fn hand_waits(obs: &Observation) -> Result<Vec<u8>, String> {
+/// The tile types (0..34) the seat's 13 tiles wait on, as the engine counts them under a rule with this
+/// `karaten_in_hand` (`HandEvaluator::get_waits_u8_with`, the waits of its riichi and exhaustive-draw tenpai): every
+/// karaten is tenpai (a wait on tiles all visible, or on a type whose four copies the seat holds partly in its melds),
+/// except, with `karaten_in_hand` off (the default rules), a wait on the fifth copy of a type held four times in the
+/// hand.
+pub fn hand_waits(obs: &Observation, karaten_in_hand: bool) -> Result<Vec<u8>, String> {
     let s = usize::from(obs.player_id);
     let hand: Vec<u8> = obs.hands[s].iter().map(|&t| t as u8).collect();
     let melds = &obs.melds[s];
@@ -176,10 +179,5 @@ pub fn hand_waits(obs: &Observation) -> Result<Vec<u8>, String> {
     if n != 13 {
         return Err(format!("seat {} holds {n} tiles: waits are those of 13", obs.player_id));
     }
-    let mut held = [0u8; 34];
-    for &t in hand.iter().chain(melds.iter().flat_map(|m| m.tiles.iter())) {
-        held[usize::from(t / 4)] += 1;
-    }
-    let waits = HandEvaluator::new(hand, melds.clone()).get_waits_u8();
-    Ok(waits.into_iter().filter(|&w| held[usize::from(w)] < 4).collect())
+    Ok(HandEvaluator::new(hand, melds.clone()).get_waits_u8_with(karaten_in_hand))
 }

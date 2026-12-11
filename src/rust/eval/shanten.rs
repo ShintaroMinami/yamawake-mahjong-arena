@@ -170,7 +170,10 @@ mod tests {
     /// `state/legal_actions.rs`) skips its per-discard `is_tenpai` tests when
     /// the hand's shanten is 1 or more: on hands of every size a seat holds
     /// after a draw (0..=4 ankan), near wins of every form among them, no
-    /// discard of such a hand leaves it tenpai.
+    /// discard of such a hand leaves it tenpai. Not with `karaten_in_hand` (a
+    /// wait on a fifth copy of a type held four times in the hand counts): the
+    /// shanten does not count such a wait, so the engine runs every test then;
+    /// the hands below reach that case too.
     #[test]
     fn far_hands_have_no_tenpai_discard() {
         use riichienv_core::hand_evaluator::HandEvaluator;
@@ -183,7 +186,7 @@ mod tests {
             (x % n as u64) as usize
         };
         let orphans = [0usize, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
-        let (mut tenpai, mut skipped) = (0, 0);
+        let (mut tenpai, mut skipped, mut karaten) = (0, 0, 0);
         for round in 0..40_000 {
             let n_kan = [0, 0, 0, 1, 2, 3, 4][round % 7];
             let n_tiles = 14 - 3 * n_kan;
@@ -250,16 +253,21 @@ mod tests {
             let mut counts = [0u8; 34];
             hand.iter().for_each(|&t| counts[t] += 1);
             let far = calc_shanten_from_counts(&counts, (hand.len() / 3) as u8) > 0;
-            let any = (0..ids.len()).any(|i| {
+            let (mut any, mut only5) = (false, false);
+            for i in 0..ids.len() {
                 let mut rest = ids.clone();
                 rest.remove(i);
-                HandEvaluator::new(rest, melds.clone()).is_tenpai()
-            });
+                let he = HandEvaluator::new(rest, melds.clone());
+                let (t4, t5) = (he.is_tenpai(), he.is_tenpai_with(true));
+                any |= t4;
+                only5 |= t5 && !t4;
+            }
+            karaten += usize::from(only5);
             assert!(!(far && any), "{hand:?} with ankan {kans:?}");
             tenpai += usize::from(any);
             skipped += usize::from(far);
         }
         // The hands reach both sides of the skip.
-        assert!(tenpai > 5_000 && skipped > 5_000, "tenpai {tenpai}, skipped {skipped}");
+        assert!(tenpai > 5_000 && skipped > 5_000 && karaten >= 20, "tenpai {tenpai}, skipped {skipped}, karaten {karaten}");
     }
 }

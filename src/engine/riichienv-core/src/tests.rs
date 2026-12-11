@@ -2519,4 +2519,70 @@ mod game_flow_tests {
         assert!(st.is_done);
         assert_eq!(scores(&st), vec![25000, 25000, 24000, 25000]);
     }
+    /// 1111m 234p 567p 789s: tenpai only on a fifth 1m (karaten in the hand).
+    const KARATEN_IN_HAND: [u8; 13] = [0, 1, 2, 3, 40, 44, 48, 52, 56, 60, 96, 100, 104];
+
+    /// Seat 0 to act with `hand` (13 tiles, `melds`) plus `drawn`.
+    fn to_act(rule: GameRule, hand: &[u8], drawn: u8, melds: Vec<crate::types::Meld>) -> GameState {
+        let mut st = GameState::new(2, false, Some(1), 0, rule);
+        st._initialize_round(0, 0, 0, 0, None, Some(vec![25000; 4]));
+        st.players[0].hand = hand.iter().copied().chain([drawn]).collect();
+        st.players[0].melds = melds;
+        st.drawn_tile = Some(drawn);
+        st.current_player = 0;
+        st.phase = crate::action::Phase::WaitAct;
+        st.active_players = vec![0];
+        st.needs_tsumo = false;
+        st
+    }
+
+    /// The riichi discards of seat 0 (none when riichi is not legal).
+    fn riichi_discards(st: &GameState) -> Vec<u8> {
+        use crate::action::{Action, ActionType};
+        use crate::state::legal_actions::GameStateLegalActions;
+        if !st._get_legal_actions_internal(0).iter().any(|a| a.action_type == ActionType::Riichi) {
+            return Vec::new();
+        }
+        let mut f = st.clone();
+        f.step(&std::collections::HashMap::from([(0u8, Action::new(ActionType::Riichi, None, vec![], Some(0)))]));
+        f._get_legal_actions_internal(0).iter().filter_map(|a| a.tile).collect()
+    }
+
+    /// `karaten_in_hand`: a wait on the fifth copy of a type held four times in the hand is tenpai only with it (riichi,
+    /// its discard, the exhaustive-draw tenpai, the observation's waits); a wait on a type held partly in an ankan is
+    /// tenpai either way; off is the default of both tables.
+    #[test]
+    fn karaten_in_hand_is_tenpai_only_with_the_option() {
+        assert!(!GameRule::default_tenhou().karaten_in_hand && !GameRule::default_mjsoul().karaten_in_hand);
+        let on = GameRule { karaten_in_hand: true, ..GameRule::default_tenhou() };
+        // Riichi with a 1m discard waits on East (tenpai either way); with the drawn East back, only on a fifth 1m.
+        assert_eq!(riichi_discards(&to_act(GameRule::default_tenhou(), &KARATEN_IN_HAND, 108, Vec::new())), vec![0, 1, 2, 3]);
+        assert_eq!(riichi_discards(&to_act(on, &KARATEN_IN_HAND, 108, Vec::new())), vec![0, 1, 2, 3, 108]);
+        // 1111p 1111s WWW 444p has shanten 1 (no fifth copy counted), yet a 1p or 1s discard leaves a karaten tenpai:
+        // the riichi check's shanten skip is off with the option.
+        let two_quads = [36, 37, 38, 39, 72, 73, 74, 116, 117, 118, 48, 49, 50];
+        assert_eq!(riichi_discards(&to_act(GameRule::default_tenhou(), &two_quads, 75, Vec::new())), Vec::<u8>::new());
+        assert_eq!(riichi_discards(&to_act(on, &two_quads, 75, Vec::new())), vec![36, 37, 38, 39, 72, 73, 74, 75]);
+        let mut st = to_act(on, &KARATEN_IN_HAND, 108, Vec::new());
+        st.players[0].hand.pop();
+        st.drawn_tile = None;
+        let obs = st.get_observation(0);
+        assert_eq!((obs.waits.clone(), obs.is_tenpai), (vec![0], true));
+        // 678m 345p 89p 33s with a 7p ankan: the 7p penchan is a wait under both.
+        let kan = || vec![crate::types::Meld::new(crate::types::MeldType::Ankan, vec![60, 61, 62, 63], false, -1, None)];
+        let hand = [20, 24, 28, 40, 44, 48, 64, 68, 96, 97];
+        for rule in [GameRule::default_tenhou(), on] {
+            assert_eq!(riichi_discards(&to_act(rule, &hand, 108, kan())), vec![108]);
+        }
+        // The exhaustive draw, seat 1 tenpai: the dealer holding the hand is noten (pays 1,000, the deal passes) or
+        // tenpai (gets 1,500, keeps the deal).
+        for (rule, oya_after, delta) in [(GameRule::default_tenhou(), 1, -1000), (on, 0, 1500)] {
+            let mut st = at(rule, 0, 0, [25000; 4], false);
+            st.players[0].hand = KARATEN_IN_HAND.to_vec();
+            st.players[1].hand = TENPAI.to_vec();
+            st._trigger_ryukyoku("exhaustive_draw");
+            assert_eq!(st.oya, oya_after);
+            assert_eq!(scores(&st)[0] - 25000, delta);
+        }
+    }
 }

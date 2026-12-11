@@ -864,7 +864,7 @@ impl GameStateEventHandler for GameState {
                                 p.hand.clone(),
                                 p.melds.clone(),
                             );
-                            tenpai[i] = calc.is_tenpai();
+                            tenpai[i] = calc.is_tenpai_with(self.rule.karaten_in_hand);
                         }
                     }
                     let num_tp = tenpai.iter().filter(|&&t| t).count();

@@ -404,13 +404,24 @@ pub fn score_wins(obs: &Observation, kyoku_events: &[Value], tiles: &[&str], tsu
     crate::wins::score_wins(obs, kyoku_events, tiles, tsumo)
 }
 
-/// The tile types (0..34, riichienv's) the seat's 13 tiles wait on, a type it holds all four of (in its hand and
-/// melds) left out: a wait only on such tiles is no wait.
+/// The tile types (0..34, riichienv's) the seat's 13 tiles wait on, as the engine counts them for riichi and the
+/// exhaustive-draw tenpai under the default rules: every karaten is tenpai (a wait on tiles all visible, or on a type
+/// whose four copies the seat holds partly in its melds) but a wait on the fifth copy of a type held four times in the
+/// hand.
 ///
 /// # Errors
 /// A hand that is not 13 tiles (melds counted as 3).
 pub fn hand_waits(obs: &Observation) -> Result<Vec<u8>, String> {
-    crate::wins::hand_waits(obs)
+    crate::wins::hand_waits(obs, false)
+}
+
+/// [`hand_waits`] under a rule with this `karaten_in_hand` (`GameRule::karaten_in_hand`): on, a wait on the fifth
+/// copy of a type held four times in the hand is a wait too.
+///
+/// # Errors
+/// As [`hand_waits`].
+pub fn hand_waits_with(obs: &Observation, karaten_in_hand: bool) -> Result<Vec<u8>, String> {
+    crate::wins::hand_waits(obs, karaten_in_hand)
 }
 
 /// Whether the seat's 13 tiles are tenpai: [`hand_waits`] is not empty.
@@ -419,6 +430,14 @@ pub fn hand_waits(obs: &Observation) -> Result<Vec<u8>, String> {
 /// As [`hand_waits`].
 pub fn is_tenpai(obs: &Observation) -> Result<bool, String> {
     Ok(!hand_waits(obs)?.is_empty())
+}
+
+/// [`is_tenpai`] under a rule with this `karaten_in_hand` ([`hand_waits_with`]).
+///
+/// # Errors
+/// As [`hand_waits`].
+pub fn is_tenpai_with(obs: &Observation, karaten_in_hand: bool) -> Result<bool, String> {
+    Ok(!hand_waits_with(obs, karaten_in_hand)?.is_empty())
 }
 
 /// The live wall at a kyoku's start (riichienv's `drawable_count` then).

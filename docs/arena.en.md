@@ -36,6 +36,7 @@ uv run yamawake-arena --players rulebot rulebot:kobalab rulebot rulebot \
 | `--no-rotate` | plays only one hanchan per wall, without rotating the seats (see below) |
 | `--no-split` | does not use split walls: all seats draw from one wall, as in ordinary mahjong (see below) |
 | `--game-rule tenhou\|mjsoul` | the table rule; Tenhou's by default (see below) |
+| `--karaten-in-hand` | count a wait on the fifth copy of a tile held four times in the hand as tenpai too (since 0.19.7; see below) |
 | `--out FILE` | appends a summary of the results to a jsonl file |
 | `--save-scores FILE` | writes each game's final scores and seat order to an npz file |
 | `--record-logs DIR` | writes the game logs of all games in mjai format (gzip) |
@@ -79,6 +80,7 @@ The two share the following.
 - A nagashi mangan keeps the deal when the dealer is tenpai.
 - With nobody at 30,000 at the end of South 4 the game goes into the West round, and it ends with West 4 at the latest.
 - The riichi sticks left at the end of the game go to first place (on a tie, the seat nearer the first dealer).
+- Karaten is tenpai (riichi can be declared, and it is tenpai at an exhaustive draw): a wait whose tiles are all visible in the rivers and melds, and a wait on a tile the seat uses all four of with some in its melds (an ankan, say). A wait only on the fifth copy of a tile held four times in the hand (the 1m of 1111m 234p 567p 789s, say) is not tenpai, as in Mahjong Soul. `--karaten-in-hand` (`run_match(karaten_in_hand=True)`, since 0.19.7) makes it tenpai too, and is recorded as `karaten_in_hand: true` in the result's `protocol`.
 
 The `tenhou` game flow was checked by playing 20,000 evenly spaced Tenhou game logs (Houou table, East-South with red fives, 2016 to 2020) again move by move on walls built from the logs (every move, every kyoku's start, the dora and the final scores agree). `mjsoul` follows Mahjong Soul's official rules (<https://mahjongsoul.com/news/46>). They do not state what an abortive draw does in the all-last; since the automatic stop covers only a dealer win and a dealer tenpai, the game plays on.
 

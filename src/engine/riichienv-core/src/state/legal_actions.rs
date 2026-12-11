@@ -94,7 +94,7 @@ impl GameStateLegalActions for GameState {
                         temp_hand,
                         self.players[pid_us].melds.clone(),
                     );
-                    if calc.is_tenpai() {
+                    if calc.is_tenpai_with(self.rule.karaten_in_hand) {
                         legals.push(Action::new(ActionType::Discard, Some(t), vec![], Some(pid)));
                     }
                 }
@@ -117,12 +117,16 @@ impl GameStateLegalActions for GameState {
                     // yamawake patch: a hand of shanten 1 or more is not tenpai after any
                     // discard (a win the test below finds has shanten -1, and one tile
                     // swapped moves the shanten by at most 1), so its tests are skipped.
+                    // Not with `karaten_in_hand`: the shanten counts no fifth copy of a type
+                    // held four times (1111p 1111s WWW 444p has shanten 1, yet a 1s discard
+                    // leaves a karaten tenpai on 1p).
                     let hand = &self.players[pid_us].hand;
                     let mut counts = [0u8; crate::types::TILE_MAX];
                     for &t in hand {
                         counts[usize::from(t / 4)] += 1;
                     }
-                    let far = crate::shanten::calc_shanten_from_counts(&counts, (hand.len() / 3) as u8) > 0;
+                    let far = !self.rule.karaten_in_hand
+                        && crate::shanten::calc_shanten_from_counts(&counts, (hand.len() / 3) as u8) > 0;
                     for skip_idx in 0..if far { 0 } else { hand.len() } {
                         let mut temp_hand = self.players[pid_us].hand.clone();
                         temp_hand.remove(skip_idx);
@@ -130,7 +134,7 @@ impl GameStateLegalActions for GameState {
                             temp_hand,
                             self.players[pid_us].melds.clone(),
                         );
-                        if calc.is_tenpai() {
+                        if calc.is_tenpai_with(self.rule.karaten_in_hand) {
                             can_riichi = true;
                             break;
                         }
@@ -194,7 +198,7 @@ impl GameStateLegalActions for GameState {
                                 hand_pre,
                                 self.players[pid_us].melds.clone(),
                             );
-                            let mut waits_pre = calc_pre.get_waits();
+                            let mut waits_pre = calc_pre.get_waits_u8_with(self.rule.karaten_in_hand);
                             waits_pre.sort();
 
                             let mut hand_post = self.players[pid_us].hand.clone();
@@ -210,7 +214,7 @@ impl GameStateLegalActions for GameState {
                             ));
                             let calc_post =
                                 crate::hand_evaluator::HandEvaluator::new(hand_post, melds_post);
-                            let mut waits_post = calc_post.get_waits();
+                            let mut waits_post = calc_post.get_waits_u8_with(self.rule.karaten_in_hand);
                             waits_post.sort();
 
                             if waits_pre == waits_post && !waits_pre.is_empty() {

@@ -139,7 +139,8 @@ struct SelfPlayLoop {
 #[pymethods]
 impl SelfPlayLoop {
     #[new]
-    #[pyo3(signature = (seeds, game_mode=2, bot_seats=None, wall_tables=None, split_wall=false, game_rule="tenhou"))]
+    #[pyo3(signature = (seeds, game_mode=2, bot_seats=None, wall_tables=None, split_wall=false, game_rule="tenhou",
+                        karaten_in_hand=false))]
     fn new(
         seeds: Vec<u64>,
         game_mode: u8,
@@ -147,6 +148,7 @@ impl SelfPlayLoop {
         wall_tables: Option<Vec<Vec<u8>>>,
         split_wall: bool,
         game_rule: &str,
+        karaten_in_hand: bool,
     ) -> PyResult<Self> {
         use pyo3::exceptions::PyValueError;
         // Per game: [(seat, "rulebot" / "suzume", config dict), ...]: the
@@ -170,7 +172,9 @@ impl SelfPlayLoop {
             .into_iter()
             .map(|blob| parse_wall_table(&blob).map_err(PyValueError::new_err))
             .collect::<PyResult<Vec<_>>>()?;
-        let rule = crate::arena::game_rule(game_rule).map_err(PyValueError::new_err)?;
+        let mut rule = crate::arena::game_rule(game_rule).map_err(PyValueError::new_err)?;
+        // A wait on the fifth copy of a type held four times in the hand counts as tenpai (default off).
+        rule.karaten_in_hand = karaten_in_hand;
         let inner = crate::arena::LockstepLoop::new(&seeds, game_mode, bot_seats, wall_tables, split_wall, rule)
         .map_err(PyValueError::new_err)?;
         Ok(Self { inner })
@@ -795,7 +799,8 @@ fn wins_score(py: Python<'_>, items: String, threads: Option<usize>) -> PyResult
 /// `yamawake.wins.hand_waits`: per base64 observation its waits as mjai tile types (`external::hand_waits`) or
 /// `{"error"}`, as JSON.
 #[pyfunction]
-fn wins_waits(py: Python<'_>, obs: Vec<String>) -> PyResult<String> {
+#[pyo3(signature = (obs, karaten_in_hand=false))]
+fn wins_waits(py: Python<'_>, obs: Vec<String>, karaten_in_hand: bool) -> PyResult<String> {
     use riichienv_core::observation::Observation;
     use serde_json::json;
     let out = py.allow_threads(|| {
@@ -803,7 +808,7 @@ fn wins_waits(py: Python<'_>, obs: Vec<String>) -> PyResult<String> {
             .map(|b| {
                 Observation::deserialize_from_base64(b)
                     .map_err(|e| format!("obs deserialize failed: {e:?}"))
-                    .and_then(|o| crate::external::hand_waits(&o))
+                    .and_then(|o| crate::external::hand_waits_with(&o, karaten_in_hand))
                     .map(|w| json!(w.into_iter().map(crate::playout::kind_name).collect::<Vec<_>>()))
                     .unwrap_or_else(|e| json!({"error": e}))
             })

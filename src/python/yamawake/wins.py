@@ -70,22 +70,26 @@ def score_wins(obs: Any, events: list, tiles: list, tsumo: bool | list[bool] = F
     return out if many else out[0]
 
 
-def hand_waits(obs: Any) -> list:
-    """The tile types the seat's 13 tiles wait on (mjai, `"5m"` covering the red five), a type it holds all four of
-    (hand and melds) left out. A list of those per observation for a list.
+def hand_waits(obs: Any, karaten_in_hand: bool = False) -> list:
+    """The tile types the seat's 13 tiles wait on (mjai, `"5m"` covering the red five), as the engine counts them for
+    riichi and the exhaustive-draw tenpai. Every karaten is tenpai (a wait on tiles all visible, or on a type whose
+    four copies the seat holds partly in its melds, as an ankan), except a wait on the fifth copy of a type held four
+    times in the hand, which counts only with `karaten_in_hand` (the engine's option of the same name; off by
+    default). A list of those per observation for a list.
 
     Raises:
         ValueError: A hand that is not 13 tiles (melds counted as 3).
     """
     many = isinstance(obs, list)
-    out = json.loads(wins_waits([_b64(o) for o in (obs if many else [obs])]))
+    out = json.loads(wins_waits([_b64(o) for o in (obs if many else [obs])], bool(karaten_in_hand)))
     for i, r in enumerate(out):
         if isinstance(r, dict):
             raise ValueError(f"observation {i}: {r['error']}" if many else r["error"])
     return out if many else out[0]
 
 
-def is_tenpai(obs: Any) -> bool | list[bool]:
-    """Whether the seat's 13 tiles are tenpai (`hand_waits` is not empty); a list per observation for a list."""
-    w = hand_waits(obs)
+def is_tenpai(obs: Any, karaten_in_hand: bool = False) -> bool | list[bool]:
+    """Whether the seat's 13 tiles are tenpai (`hand_waits` is not empty, with the same `karaten_in_hand`); a list
+    per observation for a list."""
+    w = hand_waits(obs, karaten_in_hand)
     return [bool(x) for x in w] if isinstance(obs, list) else bool(w)

@@ -720,23 +720,30 @@ def test_score_wins_are_the_engine_s(games):
         score_wins(q["obs"], q["seat_events"], ["1m"], live=71)
 
 
-def test_hand_waits_leave_out_a_tile_held_four_times(games):
-    """hand_waits / is_tenpai: the engine's waits of the 13 tiles (each predraw view), but a wait on a tile the seat
-    holds all four of is none."""
+def test_hand_waits_are_the_engines(games):
+    """hand_waits / is_tenpai: the engine's waits of the 13 tiles (each predraw view: the observation's `waits`). A
+    wait on a type the seat holds all four of counts when some are in its melds (karaten is tenpai, as the engine's
+    riichi and exhaustive-draw tenpai); when all four are in its hand, only with `karaten_in_hand`."""
     import base64
     _, _, ks = games
     pre = [q for r in replay_decisions(ks[:6], kinds=["predraw"]) for q in r["decisions"]]
     names = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + list("ESWNPFC")
     for q, w, t in zip(pre, hand_waits([q["obs"] for q in pre]), is_tenpai([q["obs"] for q in pre])):
         o = json.loads(base64.b64decode(q["obs"]))
-        held = Counter(x // 4 for x in o["hands"][q["seat"]] + [y for m in o["melds"][q["seat"]] for y in m["tiles"]])
-        assert w == [names[x] for x in o["waits"] if held[x] < 4] and t == bool(w)
+        assert w == [names[x] for x in o["waits"]] and t == bool(w) == o["is_tenpai"]
     o = json.loads(base64.b64decode(next(q["obs"] for q in pre if not _by_kind(q["obs"])["melds"][q["seat"]])))
     seat = o["player_id"]
-    for hand, waits in (([0, 1, 2, 3], []), ([0, 1, 2, 32], ["9m"])):   # 1111m: a wait on 1m alone is none
-        o["hands"][seat] = hand + [40, 44, 48, 53, 56, 60, 96, 100, 104]  # 234p 567p 789s
+    for hand, waits, waits5 in (([0, 1, 2, 3], [], ["1m"]), ([0, 1, 2, 32], ["9m"], ["9m"])):
+        o["hands"][seat] = hand + [40, 44, 48, 53, 56, 60, 96, 100, 104]  # 1111m (or 111m 9m) 234p 567p 789s
         b64 = base64.b64encode(json.dumps(o).encode()).decode()
-        assert (hand_waits(b64), is_tenpai(b64)) == (waits, bool(waits))
+        assert (hand_waits(b64), is_tenpai(b64)) == (waits, bool(waits))  # a wait on a fifth 1m is none
+        assert (hand_waits(b64, karaten_in_hand=True), is_tenpai(b64, karaten_in_hand=True)) == (waits5, True)
+    # 678m 345p 89p 33s with a 7p ankan: the 7p penchan is a wait (karaten), as the engine offers its riichi.
+    o["hands"][seat] = [20, 24, 28, 40, 44, 48, 64, 68, 96, 97]
+    o["melds"][seat] = [{"meld_type": "Ankan", "tiles": [60, 61, 62, 63], "opened": False, "from_who": -1,
+                         "called_tile": None}]
+    b64 = base64.b64encode(json.dumps(o).encode()).decode()
+    assert (hand_waits(b64), is_tenpai(b64)) == (["7p"], True)
     with pytest.raises(ValueError, match="13"):
         hand_waits(observations_after_draw(ks[0], pre[0]["event"], [pre[0]["pai"]])[0]["obs"])
 

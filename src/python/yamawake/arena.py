@@ -156,6 +156,9 @@ def main(argv: list[str] | None = None) -> None:
                          "per-seat draw queues (calls then shift the draws)")
     ap.add_argument("--game-rule", choices=GAME_RULES, default="tenhou",
                     help="the table rule: Tenhou's (default) or Mahjong Soul's yaku and game flow")
+    ap.add_argument("--karaten-in-hand", action="store_true",
+                    help="count a wait on the fifth copy of a tile type held four times in the hand as tenpai "
+                         "(riichi, exhaustive-draw tenpai); off by default, as in Mahjong Soul")
     args = ap.parse_args(argv)
 
     if args.mode:
@@ -187,7 +190,8 @@ def main(argv: list[str] | None = None) -> None:
                        save_scores=args.save_scores, progress=progress,
                        single_kyoku=args.single_kyoku, play_stats=not args.no_stats,
                        rotate=not args.no_rotate, split_wall=not args.no_split,
-                       game_rule=args.game_rule, record_format=args.record_format)
+                       game_rule=args.game_rule, record_format=args.record_format,
+                       karaten_in_hand=args.karaten_in_hand)
     progress.close()
     print(report(result), flush=True)
 
