@@ -2,14 +2,14 @@
 //! answers (`tests/external/choose_cases.json`, from `choose_cases.py`), its riichi tile is the discard a seat plays
 //! after the declaration, `legal_moves` lists a decision's moves, and one bot serves many threads. A logged kyoku
 //! replays as it was played (`reaction_masks`, `replay_predraw`, `observations_after_draw`, `moves_after_draw`), and
-//! `score_wins` scores a seat's wins as the engine does.
+//! `score_wins` scores a seat's wins as the engine does. `sp` gives the values of Python's `run_sp`.
 
 use std::collections::HashMap;
 
 use yamawake::external::{
     CHI, Choice, DAIMINKAN, PON, RON, Suzume, SuzumeSeat, legal_moves, moves_after_draw, moves_after_draw_mjai,
     observation_from_base64, observations_after_draw, observations_after_draw_mjai, reaction_masks, reaction_masks_mjai,
-    replay_predraw, replay_predraw_mjai, score_wins,
+    replay_predraw, replay_predraw_mjai, score_wins, sp,
 };
 use yamawake::riichienv_core::action::{Action, ActionType, Phase};
 use yamawake::riichienv_core::replay::MjaiEvent;
@@ -472,4 +472,52 @@ fn score_wins_is_the_engines_win() {
         }
     }
     assert!(rons >= 3 && tsumos >= 3 && draws >= 500, "{rons} rons, {tsumos} tsumos, {draws} draws");
+}
+
+/// `sp` gives `run_sp`'s values (the first of tests/eval/sp_cases.py's payloads), with and without a cache.
+#[test]
+fn sp_is_run_sp() {
+    let mut hand = [0u8; 34];
+    for t in [0, 4, 4, 6, 8, 8, 12, 14, 18, 22, 24, 24, 29, 33] {
+        hand[t] += 1;
+    }
+    let mut seen = hand;
+    seen[14] += 1;
+    let input = sp::Input {
+        hand,
+        akas_in_hand: [false; 3],
+        seen_counts: seen,
+        akas_seen: [false; 3],
+        draws_left: 12,
+        own_turn: true,
+        last_draw_is_haitei: false,
+        double_riichi_possible: false,
+        riichi_when_tenpai: true,
+        is_menzen: true,
+        player_wind: 30,
+        round_wind: 27,
+        dora_indicators: vec![14],
+        meld_dora_han: 0,
+        melds: Vec::new(),
+        collect_tiles: Vec::new(),
+        ron: None,
+    };
+    let full = sp::Solver::new(&input).run();
+    // (tile, tenpai, win, points) of Python's first and last candidates
+    let want = [
+        (14, 0.16782778046499738, 0.012137864579711175, 106.56539325417589),
+        (22, 0.16276159992043762, 0.01171456065717413, 94.67008969804775),
+    ];
+    assert_eq!(full.len(), 8);
+    for (c, (tile, tenpai, win, ev)) in [&full[0], &full[7]].into_iter().zip(want) {
+        assert_eq!((c.tile_type, c.win.len()), (tile, 12));
+        for (x, y) in [(c.tenpai[0], tenpai), (c.win[0], win), (c.ev[0], ev)] {
+            assert!((x - y).abs() < 1e-9 * y, "tile {tile}: {x} vs {y}");
+        }
+    }
+    let first = |v: &[sp::Candidate]| v.iter().map(|c| (c.tile_type, c.tenpai[0], c.win[0], c.ev[0])).collect::<Vec<_>>();
+    let mut cache = sp::EvalCache::default();
+    for _ in 0..2 {
+        assert_eq!(first(&sp::Solver::run_cached(&input, &mut cache)), first(&full));
+    }
 }

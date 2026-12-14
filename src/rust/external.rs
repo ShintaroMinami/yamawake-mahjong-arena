@@ -50,6 +50,14 @@ use crate::arena::Limits;
 use crate::suzume::SeatMemo;
 use crate::suzume::a1::{A1Config, A1Models, BUILTIN, Precision};
 
+/// The single-player hand-value DP of Python's `run_sp` on typed input: `Solver::new(&input).run()` gives `run_sp`'s
+/// candidates. For many solves, `Solver::with_eval_cache` (and `take_eval_cache`) keeps the scorer's verdicts between
+/// them, and `Solver::run_cached` also fills the curves' first entries only; the values are the same.
+pub mod sp {
+    pub use crate::eval::dp::{Akas, Candidate, Counts, Input, MAX_TURNS, RonModel, Solver};
+    pub use crate::eval::score::EvalCache;
+}
+
 /// One legal move of a decision ([`Choice::legal`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
