@@ -2586,3 +2586,210 @@ mod game_flow_tests {
         }
     }
 }
+
+/// yamawake patch: kans and the abortive draws decided on a discard, as on Tenhou (`state/mod.rs`: `kans_made`,
+/// `four_kans_by_two_or_more`, `check_abortive_draw` also after a discard everyone passed): no 5th kan in a kyoku;
+/// four kans by two or more seats end the kyoku when the discard after the 4th kan is not won on (no call on it);
+/// four by one seat play on; four riichi end it when the 4th declaration tile is not won on.
+#[cfg(test)]
+mod kan_and_abort_tests {
+    use std::collections::HashMap;
+
+    use crate::action::{Action, ActionType, Phase};
+    use crate::rule::GameRule;
+    use crate::state::GameState;
+    use crate::state::legal_actions::GameStateLegalActions;
+    use crate::types::{Meld, MeldType};
+    use serde_json::Value;
+
+    fn ankan(kind: u8) -> Meld {
+        let t = kind * 4;
+        Meld::new(MeldType::Ankan, vec![t, t + 1, t + 2, t + 3], false, -1, None)
+    }
+
+    /// East 1 (seat 0 the dealer) past the first turn: these melds and hands, `actor` to act with `drawn` in hand.
+    fn table(melds: [Vec<Meld>; 4], hands: [Vec<u8>; 4], actor: u8, drawn: u8) -> GameState {
+        let mut st = GameState::new(2, false, Some(1), 0, GameRule::default_tenhou());
+        st._initialize_round(0, 0, 0, 0, None, Some(vec![25000; 4]));
+        for (s, (m, mut h)) in melds.into_iter().zip(hands).enumerate() {
+            h.sort_unstable();
+            st.players[s].melds = m;
+            st.players[s].hand = h;
+        }
+        st.current_player = actor;
+        st.phase = Phase::WaitAct;
+        st.active_players = vec![actor];
+        st.drawn_tile = Some(drawn);
+        st.needs_tsumo = false;
+        st.is_first_turn = false;
+        st
+    }
+
+    fn has(legal: &[Action], t: ActionType) -> bool {
+        legal.iter().any(|a| a.action_type == t)
+    }
+
+    fn offered(st: &GameState, seat: u8) -> Vec<ActionType> {
+        st._get_legal_actions_internal(seat).iter().map(|a| a.action_type).collect()
+    }
+
+    fn logged(st: &GameState, typ: &str) -> Vec<Value> {
+        st.mjai_log
+            .iter()
+            .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+            .filter(|v| v["type"] == typ)
+            .collect()
+    }
+
+    /// The reason of the abortive or exhaustive draw logged, if any.
+    fn ryukyoku(st: &GameState) -> Option<String> {
+        logged(st, "ryukyoku").last().map(|v| v["reason"].as_str().unwrap_or_default().to_string())
+    }
+
+    fn step(st: &mut GameState, seat: u8, t: ActionType, tile: Option<u8>) {
+        st.step(&HashMap::from([(seat, Action::new(t, tile, vec![], Some(seat)))]));
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
+    }
+
+    #[test]
+    fn no_fifth_kan() {
+        // Seat 1 to act could ankan 1m and kakan 2m (a pon of 2m, the 4th 2m in hand); on its 9m seat 2 could
+        // daiminkan (9m x3), pon or chi (7m8m).
+        let hand1 = vec![0, 1, 2, 3, 7, 36, 40, 44, 48, 56, 60];
+        let pon2m = Meld::new(MeldType::Pon, vec![4, 5, 6], true, 0, Some(4));
+        let hand2 = vec![24, 28, 32, 33, 34, 72, 76, 80, 92, 96, 104, 129, 130];
+        for kans in [3usize, 4] {
+            // the kans all by seat 0 (East, South, West, North), its other tiles haku
+            let seat0: Vec<Meld> = (27..27 + kans as u8).map(ankan).collect();
+            let hand0 = [124, 125, 126, 127][..13 - 3 * kans].to_vec();
+            let st = table([seat0, vec![pon2m.clone()], vec![], vec![]], [hand0, hand1.clone(), hand2.clone(), vec![]], 1, 60);
+            assert_eq!((st.kans_made(), st.four_kans_by_two_or_more()), (kans, false));
+            let legal = st._get_legal_actions_internal(1);
+            let (claims, _) = st._get_claim_actions_for_player(2, 1, 35);
+            let kans_offered = [has(&legal, ActionType::Ankan), has(&legal, ActionType::Kakan), has(&claims, ActionType::Daiminkan)];
+            assert_eq!(kans_offered, [kans < 4; 3], "{kans} kans");
+            assert!(has(&claims, ActionType::Pon) && has(&claims, ActionType::Chi), "{kans} kans: chi and pon stay");
+        }
+    }
+
+    /// Seat 0 holds three kans and seat 1 the 4th; seat 1 discards 8p (64) to seat 2 (its shimocha), holding `hand2`.
+    fn after_fourth_kan(hand2: &[u8]) -> GameState {
+        let seat0 = vec![ankan(27), ankan(28), ankan(29)];
+        let hands = [vec![124, 125, 126, 128], vec![1, 5, 9, 13, 21, 25, 29, 37, 41, 45, 64], hand2.to_vec(),
+                     vec![2, 6, 10, 14, 22, 26, 30, 38, 42, 46, 74, 77, 81]];
+        let mut st = table([seat0, vec![ankan(30)], vec![], vec![]], hands, 1, 64);
+        assert!(st.four_kans_by_two_or_more());
+        step(&mut st, 1, ActionType::Discard, Some(64));
+        st
+    }
+
+    #[test]
+    fn four_kans_by_two_seats_end_the_kyoku() {
+        // Seat 2 holds 6p7p 8p8p: no chi or pon on the discard after the 4th kan, so the kyoku ends on it (with only
+        // three kans both are offered).
+        let calls = [56, 60, 65, 66, 0, 8, 17, 72, 80, 89, 100, 132, 133];
+        let st = after_fourth_kan(&calls);
+        assert_eq!(ryukyoku(&st).as_deref(), Some("suukansansen"));
+        let mut three = table([vec![ankan(27), ankan(28)], vec![ankan(30)], vec![], vec![]],
+                              [vec![], vec![], calls.to_vec(), vec![]], 1, 64);
+        three.players[1].hand = vec![64];
+        let (claims, _) = three._get_claim_actions_for_player(2, 1, 64);
+        assert!(has(&claims, ActionType::Pon) && has(&claims, ActionType::Chi));
+
+        // Seat 2 waits on 8p or 1s (123m 456m 789m 8p8p 1s1s, ittsu): only the win is offered. Passed, the kyoku
+        // ends on it (stock played on to a discard nobody could claim); won, it is a win.
+        let ron = [0, 4, 8, 12, 17, 20, 24, 28, 32, 65, 66, 72, 73];
+        let mut st = after_fourth_kan(&ron);
+        assert_eq!((st.phase, st.active_players.clone()), (Phase::WaitResponse, vec![2]));
+        assert_eq!(offered(&st, 2), vec![ActionType::Ron, ActionType::Pass]);
+        step(&mut st, 2, ActionType::Pass, None);
+        assert_eq!(ryukyoku(&st).as_deref(), Some("suukansansen"));
+
+        let mut st = after_fourth_kan(&ron);
+        step(&mut st, 2, ActionType::Ron, Some(64));
+        assert_eq!((logged(&st, "hora").len(), ryukyoku(&st)), (1, None));
+    }
+
+    #[test]
+    fn four_kans_by_one_seat_play_on() {
+        // Seat 0 holds all four kans and discards 8p. Seat 1 (its shimocha) holding 8p8p8p 6p7p is offered chi and
+        // pon but no daiminkan; passed, the kyoku plays on (seat 1 draws), as it does when nobody can claim.
+        let seat0 = || vec![ankan(27), ankan(28), ankan(29), ankan(30)];
+        let others = [vec![2, 6, 10, 18, 22, 26, 38, 42, 46, 74, 78, 82, 130], vec![3, 7, 11, 19, 23, 27, 39, 43, 47, 75, 79, 83, 134]];
+        let calls = vec![65, 66, 67, 56, 60, 0, 4, 8, 12, 36, 72, 76, 100];
+        let none = vec![1, 13, 25, 37, 41, 49, 73, 77, 85, 97, 125, 129, 133];
+        for (hand1, claims) in [(calls, true), (none, false)] {
+            let hands = [vec![124, 64], hand1, others[0].clone(), others[1].clone()];
+            let mut st = table([seat0(), vec![], vec![], vec![]], hands, 0, 64);
+            step(&mut st, 0, ActionType::Discard, Some(64));
+            if claims {
+                assert_eq!(st.active_players, vec![1]);
+                let o = offered(&st, 1);
+                assert!(o.contains(&ActionType::Pon) && o.contains(&ActionType::Chi) && !o.contains(&ActionType::Daiminkan));
+                step(&mut st, 1, ActionType::Pass, None);
+            }
+            assert_eq!(ryukyoku(&st), None);
+            assert_eq!((st.phase, st.current_player), (Phase::WaitAct, 1));
+        }
+    }
+
+    #[test]
+    fn four_riichi_end_the_kyoku() {
+        // Seats 1-3 in riichi; seat 0 declares with a W discard (then waiting on 1p4p). Seat 2 waits on W (riichi):
+        // passed, the kyoku ends on it with the 4th stick on the table (stock played on to a discard nobody could
+        // claim); won, it is a win. With seat 2 waiting on N instead nobody can claim, and it ends too.
+        let hand0 = vec![1, 5, 9, 13, 18, 21, 25, 29, 33, 37, 38, 41, 45, 116];
+        let ron2 = vec![0, 4, 8, 12, 17, 20, 24, 28, 32, 72, 76, 80, 117];
+        let mut no_ron2 = ron2.clone();
+        no_ron2[12] = 121;
+        let riichi = |hand2: &Vec<u8>| {
+            let hands = [hand0.clone(), vec![2, 14, 26, 40, 53, 64, 74, 86, 98, 110, 114, 122, 126], hand2.clone(),
+                         vec![3, 15, 27, 42, 54, 65, 75, 87, 99, 111, 115, 123, 127]];
+            let mut st = table([vec![], vec![], vec![], vec![]], hands, 0, 116);
+            for s in 1..4 {
+                st.players[s].riichi_declared = true;
+                st.players[s].score = 24000;
+            }
+            st.riichi_sticks = 3;
+            step(&mut st, 0, ActionType::Riichi, None);
+            step(&mut st, 0, ActionType::Discard, Some(116));
+            st
+        };
+        let mut st = riichi(&ron2);
+        assert_eq!(offered(&st, 2), vec![ActionType::Ron, ActionType::Pass]);
+        step(&mut st, 2, ActionType::Pass, None);
+        assert_eq!(ryukyoku(&st).as_deref(), Some("suucha_riichi"));
+        assert_eq!((logged(&st, "reach_accepted").len(), st.riichi_sticks), (1, 4));
+
+        let mut st = riichi(&ron2);
+        step(&mut st, 2, ActionType::Ron, Some(116));
+        assert_eq!((logged(&st, "hora").len(), ryukyoku(&st)), (1, None));
+
+        let st = riichi(&no_ron2);
+        assert_eq!(ryukyoku(&st).as_deref(), Some("suucha_riichi"));
+    }
+
+    #[test]
+    fn four_winds_end_the_kyoku() {
+        // Every seat's first discard is East. The 4th East can never be claimed (all four are out, and a wait on
+        // East is furiten for every seat), so the kyoku ends on the discard nobody could claim, as in stock.
+        let mut st = GameState::new(2, false, Some(1), 0, GameRule::default_tenhou());
+        st._initialize_round(0, 0, 0, 0, None, Some(vec![25000; 4]));
+        for s in 0..4u8 {
+            // 1m 4m 7m 1p 4p 7p 1s 4s 7s P F C E, each seat its own copies
+            let mut h: Vec<u8> = [0, 3, 6, 9, 12, 15, 18, 21, 24, 31, 32, 33, 27].iter().map(|k| k * 4 + s).collect();
+            if s == 0 {
+                h.push(4);
+            }
+            st.players[s as usize].hand = h;
+        }
+        st.drawn_tile = Some(4);
+        let n = st.wall.tiles.len();
+        st.wall.tiles[n - 3..].copy_from_slice(&[33, 34, 35]); // the next draws: 9m for seats 1, 2 and 3
+        for s in 0..4u8 {
+            assert_eq!(ryukyoku(&st), None);
+            step(&mut st, s, ActionType::Discard, Some(108 + s));
+        }
+        assert_eq!(ryukyoku(&st).as_deref(), Some("sufuurenta"));
+    }
+}

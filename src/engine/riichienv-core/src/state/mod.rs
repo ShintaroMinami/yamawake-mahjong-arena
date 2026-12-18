@@ -1337,11 +1337,17 @@ impl GameState {
                     self._resolve_kan(pk_pid, pk_act);
                 } else {
                     self._accept_riichi();
-                    self.turn_count += 1;
-                    self.current_player = (self.current_player + 1) % np as u8;
-                    self._deal_next();
-                    if self.turn_count >= np as u32 {
-                        self.is_first_turn = false;
+                    // yamawake patch: a discard everyone passed gets the abortive-draw check of a discard
+                    // nobody could claim (stock skipped it: after a passed ron on the 4th riichi's declaration
+                    // tile, or on the discard after a 4th kan by two or more seats, the kyoku played on to a
+                    // discard nobody could claim).
+                    if !self.check_abortive_draw() {
+                        self.turn_count += 1;
+                        self.current_player = (self.current_player + 1) % np as u8;
+                        self._deal_next();
+                        if self.turn_count >= np as u32 {
+                            self.is_first_turn = false;
+                        }
                     }
                 }
             }
@@ -2078,6 +2084,29 @@ impl GameState {
         self._initialize_next_round(is_renchan, true);
     }
 
+    /// yamawake patch: the kans of each seat in this kyoku (daiminkan, ankan and kakan).
+    fn kans_by_seat(&self) -> impl Iterator<Item = usize> + '_ {
+        self.players.iter().map(|p| {
+            p.melds
+                .iter()
+                .filter(|m| matches!(m.meld_type, MeldType::Daiminkan | MeldType::Ankan | MeldType::Kakan))
+                .count()
+        })
+    }
+
+    /// yamawake patch: the kans made in this kyoku by all seats. Four at most, as on Tenhou: no 5th kan is
+    /// offered (ankan, kakan or daiminkan), also when one seat holds all four and the kyoku plays on.
+    pub fn kans_made(&self) -> usize {
+        self.kans_by_seat().sum()
+    }
+
+    /// yamawake patch: four kans made by two or more seats (suukansansen). As on Tenhou, the discard after the
+    /// 4th kan can then only be won on (no chi, pon or kan is offered), and the kyoku ends in an abortive draw
+    /// when nobody wins on it (`check_abortive_draw`). Four kans by one seat play on.
+    pub fn four_kans_by_two_or_more(&self) -> bool {
+        self.kans_made() >= 4 && self.kans_by_seat().filter(|&k| k > 0).count() >= 2
+    }
+
     fn check_abortive_draw(&mut self) -> bool {
         // 1. Sufuurenta (Four Winds)
         let turns_ok = self.players.iter().all(|p| p.discards.len() == 1);
@@ -2100,24 +2129,10 @@ impl GameState {
         }
 
         // 2. Suukansansen (4 Kans)
-        let mut kan_owners = Vec::new();
-        for (pid, p) in self.players.iter().enumerate() {
-            for m in &p.melds {
-                if m.meld_type == crate::types::MeldType::Daiminkan
-                    || m.meld_type == crate::types::MeldType::Ankan
-                    || m.meld_type == crate::types::MeldType::Kakan
-                {
-                    kan_owners.push(pid);
-                }
-            }
-        }
-
-        if kan_owners.len() == 4 {
-            let first_owner = kan_owners[0];
-            if !kan_owners.iter().all(|&o| o == first_owner) {
-                self._trigger_ryukyoku("suukansansen");
-                return true;
-            }
+        // yamawake patch: the test the claims use (`four_kans_by_two_or_more`)
+        if self.four_kans_by_two_or_more() {
+            self._trigger_ryukyoku("suukansansen");
+            return true;
         }
 
         // 3. Suucha Riichi (Four Riichis)

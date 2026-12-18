@@ -125,6 +125,15 @@
          };
  
          if !state.skip_mjai_logging {
+@@ -221,7 +246,7 @@
+             self.players[pid].hand.clone(),
+             self.players[pid].melds.clone(),
+         );
+-        let waits = calc.get_waits_u8();
++        let waits = calc.get_waits_u8_with(self.rule.karaten_in_hand);
+         let is_tenpai = !waits.is_empty();
+ 
+         let melds: [Vec<Meld>; 4] = std::array::from_fn(|i| self.players[i].melds.clone());
 @@ -249,9 +274,13 @@
              is_tenpai,
              self.riichi_sutehais,
@@ -166,13 +175,33 @@
  
                              let mut ura_markers = Vec::new();
                              if self.players[w_pid as usize].riichi_declared {
-@@ -1563,6 +1597,16 @@
-                 self._push_mjai_event(Value::Object(ev));
+@@ -1303,11 +1337,17 @@
+                     self._resolve_kan(pk_pid, pk_act);
+                 } else {
+                     self._accept_riichi();
+-                    self.turn_count += 1;
+-                    self.current_player = (self.current_player + 1) % np as u8;
+-                    self._deal_next();
+-                    if self.turn_count >= np as u32 {
+-                        self.is_first_turn = false;
++                    // yamawake patch: a discard everyone passed gets the abortive-draw check of a discard
++                    // nobody could claim (stock skipped it: after a passed ron on the 4th riichi's declaration
++                    // tile, or on the discard after a 4th kan by two or more seats, the kyoku played on to a
++                    // discard nobody could claim).
++                    if !self.check_abortive_draw() {
++                        self.turn_count += 1;
++                        self.current_player = (self.current_player + 1) % np as u8;
++                        self._deal_next();
++                        if self.turn_count >= np as u32 {
++                            self.is_first_turn = false;
++                        }
+                     }
+                 }
              }
-             self.riichi_pending_acceptance = None;
-+        }
-+    }
-+
+@@ -1566,13 +1606,23 @@
+         }
+     }
+ 
 +    /// yamawake patch: one live draw for the current player — from the
 +    /// seat's own queue in split-wall mode, else from the shared wall.
 +    fn _pop_live_tile(&mut self) -> Option<u8> {
@@ -180,10 +209,12 @@
 +            self.wall.draw_split(self.current_player)
 +        } else {
 +            self.wall.tiles.pop()
-         }
-     }
- 
-@@ -1572,7 +1616,7 @@
++        }
++    }
++
+     pub fn _deal_next(&mut self) {
+         self.is_rinshan_flag = false;
+         if self.wall.drawable_count == 0 {
              self._trigger_ryukyoku("exhaustive_draw");
              return;
          }
@@ -192,7 +223,7 @@
              self.wall.drawable_count -= 1;
              let pid = self.current_player;
              self.players[pid as usize].hand.push(t);
-@@ -1596,6 +1640,15 @@
+@@ -1596,6 +1646,15 @@
          if self.is_done {
              return;
          }
@@ -208,7 +239,7 @@
  
          let np: u8 = NP as u8;
  
-@@ -1616,7 +1669,32 @@
+@@ -1616,10 +1675,35 @@
              2 | 5 => self.round_wind == 1 && self.oya == np - 1,
              _ => false,
          };
@@ -219,9 +250,9 @@
 +            is_draw && self.last_draw_abortive && self.rule.abortive_draw_plays_on;
 +        let dealer_ends = dealer_is_top && dealer_score >= 30000 && !abortive_plays_on;
 +        if oya_won && is_last_regular_round && dealer_ends {
-+            self._process_end_game();
-+            return;
-+        }
+             self._process_end_game();
+             return;
+         }
 +        // yamawake patch: with `extension_renchan_plays_on` (Tenhou) a kept
 +        // deal in the extension round ends the game only as in the all-last;
 +        // with `extension_multi_ron_renchan_plays_on` (MJSoul) so does one
@@ -239,10 +270,13 @@
 +            && (self.rule.extension_renchan_plays_on
 +                || (self.rule.extension_multi_ron_renchan_plays_on && multi_ron_with_dealer));
 +        if kept_in_extension && dealer_ends {
-             self._process_end_game();
-             return;
-         }
-@@ -1645,14 +1723,20 @@
++            self._process_end_game();
++            return;
++        }
+ 
+         let mut next_honba = self.honba;
+         let mut next_oya = self.oya;
+@@ -1645,14 +1729,20 @@
              1 | 4 => {
                  // TODO: Delete 4, 5, 3
                  let max_score = self.players.iter().map(|p| p.score).max().unwrap_or(0);
@@ -265,7 +299,7 @@
                      self._process_end_game();
                      return;
                  }
-@@ -1740,6 +1824,15 @@
+@@ -1740,6 +1830,15 @@
              }
          }
  
@@ -281,7 +315,7 @@
          if let Some(w) = wall {
              self.wall.load_wall(w);
          } else {
-@@ -1769,6 +1862,11 @@
+@@ -1769,6 +1868,11 @@
  
          // 14 = dead wall tiles (2 rinshan stacks + 5 dora stacks)
          self.wall.drawable_count = (self.wall.tiles.len() as u8) - 14;
@@ -293,7 +327,7 @@
  
          // Record kyoku start offsets so get_observation() can return
          // the full round history (not just incremental deltas).
-@@ -1824,7 +1922,7 @@
+@@ -1824,7 +1928,7 @@
          self.active_players = vec![self.oya];
  
          // Draw 14th tile for Oya
@@ -302,7 +336,7 @@
              self.wall.drawable_count -= 1;
              self.players[self.oya as usize].hand.push(t);
              self.drawn_tile = Some(t);
-@@ -1845,6 +1943,12 @@
+@@ -1845,6 +1949,12 @@
  
      pub fn _trigger_ryukyoku(&mut self, reason: &str) {
          self._accept_riichi();
@@ -315,7 +349,16 @@
  
          let np = NP;
          let mut tenpai = vec![false; np];
-@@ -1947,10 +2051,17 @@
+@@ -1855,7 +1965,7 @@
+             for (i, p) in self.players.iter().enumerate() {
+                 let calc =
+                     crate::hand_evaluator::HandEvaluator::new(p.hand.clone(), p.melds.clone());
+-                if calc.is_tenpai() {
++                if calc.is_tenpai_with(self.rule.karaten_in_hand) {
+                     tenpai[i] = true;
+                 }
+             }
+@@ -1947,10 +2057,17 @@
          let is_renchan = if final_reason == "exhaustive_draw" {
              tenpai[self.oya as usize]
          } else if final_reason == "nagashimangan" {
@@ -334,7 +377,68 @@
  
          if !self.skip_mjai_logging {
              let mut ev = serde_json::Map::new();
-@@ -2069,6 +2180,20 @@
+@@ -1965,6 +2082,29 @@
+         }
+ 
+         self._initialize_next_round(is_renchan, true);
++    }
++
++    /// yamawake patch: the kans of each seat in this kyoku (daiminkan, ankan and kakan).
++    fn kans_by_seat(&self) -> impl Iterator<Item = usize> + '_ {
++        self.players.iter().map(|p| {
++            p.melds
++                .iter()
++                .filter(|m| matches!(m.meld_type, MeldType::Daiminkan | MeldType::Ankan | MeldType::Kakan))
++                .count()
++        })
++    }
++
++    /// yamawake patch: the kans made in this kyoku by all seats. Four at most, as on Tenhou: no 5th kan is
++    /// offered (ankan, kakan or daiminkan), also when one seat holds all four and the kyoku plays on.
++    pub fn kans_made(&self) -> usize {
++        self.kans_by_seat().sum()
++    }
++
++    /// yamawake patch: four kans made by two or more seats (suukansansen). As on Tenhou, the discard after the
++    /// 4th kan can then only be won on (no chi, pon or kan is offered), and the kyoku ends in an abortive draw
++    /// when nobody wins on it (`check_abortive_draw`). Four kans by one seat play on.
++    pub fn four_kans_by_two_or_more(&self) -> bool {
++        self.kans_made() >= 4 && self.kans_by_seat().filter(|&k| k > 0).count() >= 2
+     }
+ 
+     fn check_abortive_draw(&mut self) -> bool {
+@@ -1989,26 +2129,12 @@
+         }
+ 
+         // 2. Suukansansen (4 Kans)
+-        let mut kan_owners = Vec::new();
+-        for (pid, p) in self.players.iter().enumerate() {
+-            for m in &p.melds {
+-                if m.meld_type == crate::types::MeldType::Daiminkan
+-                    || m.meld_type == crate::types::MeldType::Ankan
+-                    || m.meld_type == crate::types::MeldType::Kakan
+-                {
+-                    kan_owners.push(pid);
+-                }
+-            }
++        // yamawake patch: the test the claims use (`four_kans_by_two_or_more`)
++        if self.four_kans_by_two_or_more() {
++            self._trigger_ryukyoku("suukansansen");
++            return true;
+         }
+ 
+-        if kan_owners.len() == 4 {
+-            let first_owner = kan_owners[0];
+-            if !kan_owners.iter().all(|&o| o == first_owner) {
+-                self._trigger_ryukyoku("suukansansen");
+-                return true;
+-            }
+-        }
+-
+         // 3. Suucha Riichi (Four Riichis)
+         if self.players.iter().all(|p| p.riichi_declared) {
+             self._trigger_ryukyoku("suucha_riichi");
+@@ -2069,6 +2195,20 @@
      }
  
      pub(crate) fn _process_end_game(&mut self) {
@@ -355,7 +459,7 @@
          self.is_done = true;
          if !self.skip_mjai_logging {
              let mut ek = serde_json::Map::new();
-@@ -2161,3 +2286,16 @@
+@@ -2161,3 +2301,16 @@
          }
      }
  }
@@ -374,7 +478,16 @@
 +}
 --- a/src/state/legal_actions.rs
 +++ b/src/state/legal_actions.rs
-@@ -114,7 +114,16 @@
+@@ -94,7 +94,7 @@
+                         temp_hand,
+                         self.players[pid_us].melds.clone(),
+                     );
+-                    if calc.is_tenpai() {
++                    if calc.is_tenpai_with(self.rule.karaten_in_hand) {
+                         legals.push(Action::new(ActionType::Discard, Some(t), vec![], Some(pid)));
+                     }
+                 }
+@@ -114,14 +114,27 @@
                      && self.players[pid_us].melds.iter().all(|m| !m.opened)
                  {
                      let mut can_riichi = false;
@@ -382,16 +495,90 @@
 +                    // yamawake patch: a hand of shanten 1 or more is not tenpai after any
 +                    // discard (a win the test below finds has shanten -1, and one tile
 +                    // swapped moves the shanten by at most 1), so its tests are skipped.
++                    // Not with `karaten_in_hand`: the shanten counts no fifth copy of a type
++                    // held four times (1111p 1111s WWW 444p has shanten 1, yet a 1s discard
++                    // leaves a karaten tenpai on 1p).
 +                    let hand = &self.players[pid_us].hand;
 +                    let mut counts = [0u8; crate::types::TILE_MAX];
 +                    for &t in hand {
 +                        counts[usize::from(t / 4)] += 1;
 +                    }
-+                    let far = crate::shanten::calc_shanten_from_counts(&counts, (hand.len() / 3) as u8) > 0;
++                    let far = !self.rule.karaten_in_hand
++                        && crate::shanten::calc_shanten_from_counts(&counts, (hand.len() / 3) as u8) > 0;
 +                    for skip_idx in 0..if far { 0 } else { hand.len() } {
                          let mut temp_hand = self.players[pid_us].hand.clone();
                          temp_hand.remove(skip_idx);
                          let calc = crate::hand_evaluator::HandEvaluator::new(
+                             temp_hand,
+                             self.players[pid_us].melds.clone(),
+                         );
+-                        if calc.is_tenpai() {
++                        if calc.is_tenpai_with(self.rule.karaten_in_hand) {
+                             can_riichi = true;
+                             break;
+                         }
+@@ -133,7 +146,8 @@
+             }
+ 
+             // 3. Kan (Ankan / Kakan)
+-            if self.wall.drawable_count > 0 && self.drawn_tile.is_some() {
++            // yamawake patch: no 5th kan in a kyoku (`kans_made`)
++            if self.wall.drawable_count > 0 && self.drawn_tile.is_some() && self.kans_made() < 4 {
+                 let mut counts = [0; 34];
+                 for &t in &self.players[pid_us].hand {
+                     let idx = t as usize / 4;
+@@ -185,7 +199,7 @@
+                                 hand_pre,
+                                 self.players[pid_us].melds.clone(),
+                             );
+-                            let mut waits_pre = calc_pre.get_waits();
++                            let mut waits_pre = calc_pre.get_waits_u8_with(self.rule.karaten_in_hand);
+                             waits_pre.sort();
+ 
+                             let mut hand_post = self.players[pid_us].hand.clone();
+@@ -201,7 +215,7 @@
+                             ));
+                             let calc_post =
+                                 crate::hand_evaluator::HandEvaluator::new(hand_post, melds_post);
+-                            let mut waits_post = calc_post.get_waits();
++                            let mut waits_post = calc_post.get_waits_u8_with(self.rule.karaten_in_hand);
+                             waits_post.sort();
+ 
+                             if waits_pre == waits_post && !waits_pre.is_empty() {
+@@ -309,8 +323,12 @@
+             }
+         }
+ 
++        // yamawake patch: the discard after a 4th kan by two or more seats can only be won on
++        // (`four_kans_by_two_or_more`): no chi, pon or kan on it.
++        let calls = !self.four_kans_by_two_or_more();
++
+         // 2. Pon / Kan
+-        if !self.players[i_us].riichi_declared && self.wall.drawable_count > 0 {
++        if calls && !self.players[i_us].riichi_declared && self.wall.drawable_count > 0 {
+             let count = hand.iter().filter(|&&t| t / 4 == tile / 4).count();
+             if count >= 2 && hand.len() >= 3 {
+                 let check_pon_kuikae = |consumes: &Vec<u8>| -> bool {
+@@ -365,7 +383,8 @@
+                     }
+                 }
+             }
+-            if count >= 3 {
++            // yamawake patch: no 5th kan in a kyoku (`kans_made`)
++            if count >= 3 && self.kans_made() < 4 {
+                 let consumes: Vec<u8> = hand
+                     .iter()
+                     .filter(|&&t| t / 4 == tile / 4)
+@@ -383,7 +402,8 @@
+ 
+         // 3. Chi
+         let is_shimocha = i == (pid + 1) % 4;
+-        if !self.players[i_us].riichi_declared
++        if calls
++            && !self.players[i_us].riichi_declared
+             && self.wall.drawable_count > 0
+             && is_shimocha
+             && hand.len() >= 3
 --- a/src/shanten.rs
 +++ b/src/shanten.rs
 @@ -611,7 +611,309 @@
@@ -771,11 +958,11 @@
 +            if win_tile == 16 || win_tile == 52 || win_tile == 88 {
 +                aka_dora += 1;
 +            }
-         }
++        }
 +        let mut dora_count = 0;
 +        for &indicator_136 in dora_indicators {
 +            dora_count += full_hand_14.counts[get_next_tile(indicator_136 / 4) as usize];
-+        }
+         }
 +        let ctx = yaku::YakuContext {
 +            is_tsumo: conditions.tsumo,
 +            is_reach: conditions.riichi,
@@ -808,6 +995,49 @@
          let yaku_res = yaku::calculate_yaku(&hand_14, &self.melds, &ctx, win_tile_34);
  
          let is_oya = conditions.player_wind == Wind::East;
+@@ -176,13 +236,19 @@
+     }
+ 
+     pub fn is_tenpai(&self) -> bool {
++        self.is_tenpai_with(false)
++    }
++
++    /// yamawake patch: `is_tenpai`, with `karaten_in_hand` (`GameRule::karaten_in_hand`)
++    /// also trying a fifth copy of a type the hand holds all four of.
++    pub fn is_tenpai_with(&self, karaten_in_hand: bool) -> bool {
+         let current_total: u8 = self.hand.counts.iter().sum::<u8>() + (self.melds.len() as u8 * 3);
+         if current_total != 13 {
+             return false;
+         }
+         let mut hand_14 = self.hand.clone();
+         for i in 0..crate::types::TILE_MAX {
+-            if hand_14.counts[i] < 4 {
++            if hand_14.counts[i] < 4 || (karaten_in_hand && hand_14.counts[i] == 4) {
+                 hand_14.add(i as u8);
+                 if agari::is_agari(&mut hand_14) {
+                     return true;
+@@ -194,6 +260,12 @@
+     }
+ 
+     pub fn get_waits_u8(&self) -> Vec<u8> {
++        self.get_waits_u8_with(false)
++    }
++
++    /// yamawake patch: `get_waits_u8`, with `karaten_in_hand` (`GameRule::karaten_in_hand`)
++    /// also trying a fifth copy of a type the hand holds all four of.
++    pub fn get_waits_u8_with(&self, karaten_in_hand: bool) -> Vec<u8> {
+         let mut waits = Vec::new();
+         let current_total: u8 = self.hand.counts.iter().sum::<u8>() + (self.melds.len() as u8 * 3);
+         if current_total != 13 {
+@@ -201,7 +273,7 @@
+         }
+         let mut hand_14 = self.hand.clone();
+         for i in 0..crate::types::TILE_MAX {
+-            if hand_14.counts[i] < 4 {
++            if hand_14.counts[i] < 4 || (karaten_in_hand && hand_14.counts[i] == 4) {
+                 hand_14.add(i as u8);
+                 if crate::agari::is_agari(&mut hand_14) {
+                     waits.push(i as u8);
 --- a/src/yaku.rs
 +++ b/src/yaku.rs
 @@ -1,7 +1,7 @@
@@ -1540,7 +1770,7 @@
          let mut has_pin = false;
 --- a/src/rule.rs
 +++ b/src/rule.rs
-@@ -17,6 +17,31 @@
+@@ -17,6 +17,39 @@
      pub sanchaho_is_draw: bool,
  
      pub kuikae_forbidden: bool,
@@ -1569,10 +1799,18 @@
 +    /// game of rounds go to first place (Tenhou, MJSoul); off, to nobody.
 +    #[serde(default)]
 +    pub leftover_sticks_to_top: bool,
++    /// yamawake patch: a wait on the fifth copy of a tile type the hand
++    /// holds all four of counts as tenpai (riichi, the riichi discard, the
++    /// exhaustive-draw tenpai and the observation's waits; Hora-jan); off,
++    /// it does not (MJSoul, riichienv's stock rule; both tables' default). A wait on a
++    /// type whose copies are partly in the seat's melds (an ankan) is
++    /// tenpai either way.
++    #[serde(default)]
++    pub karaten_in_hand: bool,
  }
  
  impl Default for GameRule {
-@@ -38,6 +63,12 @@
+@@ -38,6 +71,13 @@
              sanchaho_is_draw: true,
  
              kuikae_forbidden: true,
@@ -1582,10 +1820,11 @@
 +            extension_renchan_plays_on: true,
 +            extension_multi_ron_renchan_plays_on: true,
 +            leftover_sticks_to_top: true,
++            karaten_in_hand: false,
          }
      }
  
-@@ -53,6 +84,12 @@
+@@ -53,6 +93,13 @@
              sanchaho_is_draw: false,
  
              kuikae_forbidden: true,
@@ -1595,19 +1834,20 @@
 +            extension_renchan_plays_on: false,
 +            extension_multi_ron_renchan_plays_on: true,
 +            leftover_sticks_to_top: true,
++            karaten_in_hand: false,
          }
      }
  }
-@@ -61,7 +98,7 @@
+@@ -61,7 +108,7 @@
  #[pymethods]
  impl GameRule {
      #[new]
 -    #[pyo3(signature = (allows_ron_on_ankan_for_kokushi_musou=false, is_kokushi_musou_13machi_double=false, is_suuankou_tanki_double=false, is_junsei_chuurenpoutou_double=false, is_daisuushii_double=false, yakuman_pao_is_liability_only=false, sanchaho_is_draw=false, kuikae_forbidden=true))]
-+    #[pyo3(signature = (allows_ron_on_ankan_for_kokushi_musou=false, is_kokushi_musou_13machi_double=false, is_suuankou_tanki_double=false, is_junsei_chuurenpoutou_double=false, is_daisuushii_double=false, yakuman_pao_is_liability_only=false, sanchaho_is_draw=false, kuikae_forbidden=true, abortive_draw_plays_on=false, nagashi_renchan_on_tenpai=false, extension_renchan_plays_on=false, extension_multi_ron_renchan_plays_on=false, leftover_sticks_to_top=false))]
++    #[pyo3(signature = (allows_ron_on_ankan_for_kokushi_musou=false, is_kokushi_musou_13machi_double=false, is_suuankou_tanki_double=false, is_junsei_chuurenpoutou_double=false, is_daisuushii_double=false, yakuman_pao_is_liability_only=false, sanchaho_is_draw=false, kuikae_forbidden=true, abortive_draw_plays_on=false, nagashi_renchan_on_tenpai=false, extension_renchan_plays_on=false, extension_multi_ron_renchan_plays_on=false, leftover_sticks_to_top=false, karaten_in_hand=false))]
      #[allow(clippy::too_many_arguments)]
      pub fn py_new(
          allows_ron_on_ankan_for_kokushi_musou: bool,
-@@ -72,6 +109,11 @@
+@@ -72,6 +119,12 @@
          yakuman_pao_is_liability_only: bool,
          sanchaho_is_draw: bool,
          kuikae_forbidden: bool,
@@ -1616,10 +1856,11 @@
 +        extension_renchan_plays_on: bool,
 +        extension_multi_ron_renchan_plays_on: bool,
 +        leftover_sticks_to_top: bool,
++        karaten_in_hand: bool,
      ) -> Self {
          Self {
              allows_ron_on_ankan_for_kokushi_musou,
-@@ -82,6 +124,11 @@
+@@ -82,6 +135,12 @@
              yakuman_pao_is_liability_only,
              sanchaho_is_draw,
              kuikae_forbidden,
@@ -1628,19 +1869,20 @@
 +            extension_renchan_plays_on,
 +            extension_multi_ron_renchan_plays_on,
 +            leftover_sticks_to_top,
++            karaten_in_hand,
          }
      }
  
-@@ -99,7 +146,7 @@
+@@ -99,7 +158,7 @@
  
      fn __repr__(&self) -> String {
          format!(
 -            "GameRule(allows_ron_on_ankan_for_kokushi_musou={}, is_kokushi_musou_13machi_double={}, is_suuankou_tanki_double={}, is_junsei_chuurenpoutou_double={}, is_daisuushii_double={}, yakuman_pao_is_liability_only={}, sanchaho_is_draw={}, kuikae_forbidden={})",
-+            "GameRule(allows_ron_on_ankan_for_kokushi_musou={}, is_kokushi_musou_13machi_double={}, is_suuankou_tanki_double={}, is_junsei_chuurenpoutou_double={}, is_daisuushii_double={}, yakuman_pao_is_liability_only={}, sanchaho_is_draw={}, kuikae_forbidden={}, abortive_draw_plays_on={}, nagashi_renchan_on_tenpai={}, extension_renchan_plays_on={}, extension_multi_ron_renchan_plays_on={}, leftover_sticks_to_top={})",
++            "GameRule(allows_ron_on_ankan_for_kokushi_musou={}, is_kokushi_musou_13machi_double={}, is_suuankou_tanki_double={}, is_junsei_chuurenpoutou_double={}, is_daisuushii_double={}, yakuman_pao_is_liability_only={}, sanchaho_is_draw={}, kuikae_forbidden={}, abortive_draw_plays_on={}, nagashi_renchan_on_tenpai={}, extension_renchan_plays_on={}, extension_multi_ron_renchan_plays_on={}, leftover_sticks_to_top={}, karaten_in_hand={})",
              self.allows_ron_on_ankan_for_kokushi_musou,
              self.is_kokushi_musou_13machi_double,
              self.is_suuankou_tanki_double,
-@@ -107,7 +154,12 @@
+@@ -107,7 +166,13 @@
              self.is_daisuushii_double,
              self.yakuman_pao_is_liability_only,
              self.sanchaho_is_draw,
@@ -1650,18 +1892,17 @@
 +            self.nagashi_renchan_on_tenpai,
 +            self.extension_renchan_plays_on,
 +            self.extension_multi_ron_renchan_plays_on,
-+            self.leftover_sticks_to_top
++            self.leftover_sticks_to_top,
++            self.karaten_in_hand
          )
      }
  }
 --- a/src/tests.rs
 +++ b/src/tests.rs
-@@ -2340,5 +2340,183 @@
-                 .map(|a| format!("{:?}(tile={:?})", a.action_type, a.tile))
-                 .collect::<Vec<_>>()
+@@ -2342,3 +2342,454 @@
          );
-+    }
-+}
+     }
+ }
 +
 +/// yamawake patch: the game flow of the Tenhou and MJSoul presets against riichienv's stock flow
 +/// (every `GameRule` game-flow flag off), and the ryukyoku's deltas without the riichi sticks.
@@ -1754,7 +1995,7 @@
 +            st._trigger_ryukyoku("exhaustive_draw");
 +            assert_eq!(st.oya, oya_after);
 +        }
-     }
++    }
 +
 +    #[test]
 +    fn kept_deal_in_the_west_round() {
@@ -1839,7 +2080,280 @@
 +        assert!(st.is_done);
 +        assert_eq!(scores(&st), vec![25000, 25000, 24000, 25000]);
 +    }
- }
++    /// 1111m 234p 567p 789s: tenpai only on a fifth 1m (karaten in the hand).
++    const KARATEN_IN_HAND: [u8; 13] = [0, 1, 2, 3, 40, 44, 48, 52, 56, 60, 96, 100, 104];
++
++    /// Seat 0 to act with `hand` (13 tiles, `melds`) plus `drawn`.
++    fn to_act(rule: GameRule, hand: &[u8], drawn: u8, melds: Vec<crate::types::Meld>) -> GameState {
++        let mut st = GameState::new(2, false, Some(1), 0, rule);
++        st._initialize_round(0, 0, 0, 0, None, Some(vec![25000; 4]));
++        st.players[0].hand = hand.iter().copied().chain([drawn]).collect();
++        st.players[0].melds = melds;
++        st.drawn_tile = Some(drawn);
++        st.current_player = 0;
++        st.phase = crate::action::Phase::WaitAct;
++        st.active_players = vec![0];
++        st.needs_tsumo = false;
++        st
++    }
++
++    /// The riichi discards of seat 0 (none when riichi is not legal).
++    fn riichi_discards(st: &GameState) -> Vec<u8> {
++        use crate::action::{Action, ActionType};
++        use crate::state::legal_actions::GameStateLegalActions;
++        if !st._get_legal_actions_internal(0).iter().any(|a| a.action_type == ActionType::Riichi) {
++            return Vec::new();
++        }
++        let mut f = st.clone();
++        f.step(&std::collections::HashMap::from([(0u8, Action::new(ActionType::Riichi, None, vec![], Some(0)))]));
++        f._get_legal_actions_internal(0).iter().filter_map(|a| a.tile).collect()
++    }
++
++    /// `karaten_in_hand`: a wait on the fifth copy of a type held four times in the hand is tenpai only with it (riichi,
++    /// its discard, the exhaustive-draw tenpai, the observation's waits); a wait on a type held partly in an ankan is
++    /// tenpai either way; off is the default of both tables.
++    #[test]
++    fn karaten_in_hand_is_tenpai_only_with_the_option() {
++        assert!(!GameRule::default_tenhou().karaten_in_hand && !GameRule::default_mjsoul().karaten_in_hand);
++        let on = GameRule { karaten_in_hand: true, ..GameRule::default_tenhou() };
++        // Riichi with a 1m discard waits on East (tenpai either way); with the drawn East back, only on a fifth 1m.
++        assert_eq!(riichi_discards(&to_act(GameRule::default_tenhou(), &KARATEN_IN_HAND, 108, Vec::new())), vec![0, 1, 2, 3]);
++        assert_eq!(riichi_discards(&to_act(on, &KARATEN_IN_HAND, 108, Vec::new())), vec![0, 1, 2, 3, 108]);
++        // 1111p 1111s WWW 444p has shanten 1 (no fifth copy counted), yet a 1p or 1s discard leaves a karaten tenpai:
++        // the riichi check's shanten skip is off with the option.
++        let two_quads = [36, 37, 38, 39, 72, 73, 74, 116, 117, 118, 48, 49, 50];
++        assert_eq!(riichi_discards(&to_act(GameRule::default_tenhou(), &two_quads, 75, Vec::new())), Vec::<u8>::new());
++        assert_eq!(riichi_discards(&to_act(on, &two_quads, 75, Vec::new())), vec![36, 37, 38, 39, 72, 73, 74, 75]);
++        let mut st = to_act(on, &KARATEN_IN_HAND, 108, Vec::new());
++        st.players[0].hand.pop();
++        st.drawn_tile = None;
++        let obs = st.get_observation(0);
++        assert_eq!((obs.waits.clone(), obs.is_tenpai), (vec![0], true));
++        // 678m 345p 89p 33s with a 7p ankan: the 7p penchan is a wait under both.
++        let kan = || vec![crate::types::Meld::new(crate::types::MeldType::Ankan, vec![60, 61, 62, 63], false, -1, None)];
++        let hand = [20, 24, 28, 40, 44, 48, 64, 68, 96, 97];
++        for rule in [GameRule::default_tenhou(), on] {
++            assert_eq!(riichi_discards(&to_act(rule, &hand, 108, kan())), vec![108]);
++        }
++        // The exhaustive draw, seat 1 tenpai: the dealer holding the hand is noten (pays 1,000, the deal passes) or
++        // tenpai (gets 1,500, keeps the deal).
++        for (rule, oya_after, delta) in [(GameRule::default_tenhou(), 1, -1000), (on, 0, 1500)] {
++            let mut st = at(rule, 0, 0, [25000; 4], false);
++            st.players[0].hand = KARATEN_IN_HAND.to_vec();
++            st.players[1].hand = TENPAI.to_vec();
++            st._trigger_ryukyoku("exhaustive_draw");
++            assert_eq!(st.oya, oya_after);
++            assert_eq!(scores(&st)[0] - 25000, delta);
++        }
++    }
++}
++
++/// yamawake patch: kans and the abortive draws decided on a discard, as on Tenhou (`state/mod.rs`: `kans_made`,
++/// `four_kans_by_two_or_more`, `check_abortive_draw` also after a discard everyone passed): no 5th kan in a kyoku;
++/// four kans by two or more seats end the kyoku when the discard after the 4th kan is not won on (no call on it);
++/// four by one seat play on; four riichi end it when the 4th declaration tile is not won on.
++#[cfg(test)]
++mod kan_and_abort_tests {
++    use std::collections::HashMap;
++
++    use crate::action::{Action, ActionType, Phase};
++    use crate::rule::GameRule;
++    use crate::state::GameState;
++    use crate::state::legal_actions::GameStateLegalActions;
++    use crate::types::{Meld, MeldType};
++    use serde_json::Value;
++
++    fn ankan(kind: u8) -> Meld {
++        let t = kind * 4;
++        Meld::new(MeldType::Ankan, vec![t, t + 1, t + 2, t + 3], false, -1, None)
++    }
++
++    /// East 1 (seat 0 the dealer) past the first turn: these melds and hands, `actor` to act with `drawn` in hand.
++    fn table(melds: [Vec<Meld>; 4], hands: [Vec<u8>; 4], actor: u8, drawn: u8) -> GameState {
++        let mut st = GameState::new(2, false, Some(1), 0, GameRule::default_tenhou());
++        st._initialize_round(0, 0, 0, 0, None, Some(vec![25000; 4]));
++        for (s, (m, mut h)) in melds.into_iter().zip(hands).enumerate() {
++            h.sort_unstable();
++            st.players[s].melds = m;
++            st.players[s].hand = h;
++        }
++        st.current_player = actor;
++        st.phase = Phase::WaitAct;
++        st.active_players = vec![actor];
++        st.drawn_tile = Some(drawn);
++        st.needs_tsumo = false;
++        st.is_first_turn = false;
++        st
++    }
++
++    fn has(legal: &[Action], t: ActionType) -> bool {
++        legal.iter().any(|a| a.action_type == t)
++    }
++
++    fn offered(st: &GameState, seat: u8) -> Vec<ActionType> {
++        st._get_legal_actions_internal(seat).iter().map(|a| a.action_type).collect()
++    }
++
++    fn logged(st: &GameState, typ: &str) -> Vec<Value> {
++        st.mjai_log
++            .iter()
++            .filter_map(|s| serde_json::from_str::<Value>(s).ok())
++            .filter(|v| v["type"] == typ)
++            .collect()
++    }
++
++    /// The reason of the abortive or exhaustive draw logged, if any.
++    fn ryukyoku(st: &GameState) -> Option<String> {
++        logged(st, "ryukyoku").last().map(|v| v["reason"].as_str().unwrap_or_default().to_string())
++    }
++
++    fn step(st: &mut GameState, seat: u8, t: ActionType, tile: Option<u8>) {
++        st.step(&HashMap::from([(seat, Action::new(t, tile, vec![], Some(seat)))]));
++        assert!(st.last_error.is_none(), "{:?}", st.last_error);
++    }
++
++    #[test]
++    fn no_fifth_kan() {
++        // Seat 1 to act could ankan 1m and kakan 2m (a pon of 2m, the 4th 2m in hand); on its 9m seat 2 could
++        // daiminkan (9m x3), pon or chi (7m8m).
++        let hand1 = vec![0, 1, 2, 3, 7, 36, 40, 44, 48, 56, 60];
++        let pon2m = Meld::new(MeldType::Pon, vec![4, 5, 6], true, 0, Some(4));
++        let hand2 = vec![24, 28, 32, 33, 34, 72, 76, 80, 92, 96, 104, 129, 130];
++        for kans in [3usize, 4] {
++            // the kans all by seat 0 (East, South, West, North), its other tiles haku
++            let seat0: Vec<Meld> = (27..27 + kans as u8).map(ankan).collect();
++            let hand0 = [124, 125, 126, 127][..13 - 3 * kans].to_vec();
++            let st = table([seat0, vec![pon2m.clone()], vec![], vec![]], [hand0, hand1.clone(), hand2.clone(), vec![]], 1, 60);
++            assert_eq!((st.kans_made(), st.four_kans_by_two_or_more()), (kans, false));
++            let legal = st._get_legal_actions_internal(1);
++            let (claims, _) = st._get_claim_actions_for_player(2, 1, 35);
++            let kans_offered = [has(&legal, ActionType::Ankan), has(&legal, ActionType::Kakan), has(&claims, ActionType::Daiminkan)];
++            assert_eq!(kans_offered, [kans < 4; 3], "{kans} kans");
++            assert!(has(&claims, ActionType::Pon) && has(&claims, ActionType::Chi), "{kans} kans: chi and pon stay");
++        }
++    }
++
++    /// Seat 0 holds three kans and seat 1 the 4th; seat 1 discards 8p (64) to seat 2 (its shimocha), holding `hand2`.
++    fn after_fourth_kan(hand2: &[u8]) -> GameState {
++        let seat0 = vec![ankan(27), ankan(28), ankan(29)];
++        let hands = [vec![124, 125, 126, 128], vec![1, 5, 9, 13, 21, 25, 29, 37, 41, 45, 64], hand2.to_vec(),
++                     vec![2, 6, 10, 14, 22, 26, 30, 38, 42, 46, 74, 77, 81]];
++        let mut st = table([seat0, vec![ankan(30)], vec![], vec![]], hands, 1, 64);
++        assert!(st.four_kans_by_two_or_more());
++        step(&mut st, 1, ActionType::Discard, Some(64));
++        st
++    }
++
++    #[test]
++    fn four_kans_by_two_seats_end_the_kyoku() {
++        // Seat 2 holds 6p7p 8p8p: no chi or pon on the discard after the 4th kan, so the kyoku ends on it (with only
++        // three kans both are offered).
++        let calls = [56, 60, 65, 66, 0, 8, 17, 72, 80, 89, 100, 132, 133];
++        let st = after_fourth_kan(&calls);
++        assert_eq!(ryukyoku(&st).as_deref(), Some("suukansansen"));
++        let mut three = table([vec![ankan(27), ankan(28)], vec![ankan(30)], vec![], vec![]],
++                              [vec![], vec![], calls.to_vec(), vec![]], 1, 64);
++        three.players[1].hand = vec![64];
++        let (claims, _) = three._get_claim_actions_for_player(2, 1, 64);
++        assert!(has(&claims, ActionType::Pon) && has(&claims, ActionType::Chi));
++
++        // Seat 2 waits on 8p or 1s (123m 456m 789m 8p8p 1s1s, ittsu): only the win is offered. Passed, the kyoku
++        // ends on it (stock played on to a discard nobody could claim); won, it is a win.
++        let ron = [0, 4, 8, 12, 17, 20, 24, 28, 32, 65, 66, 72, 73];
++        let mut st = after_fourth_kan(&ron);
++        assert_eq!((st.phase, st.active_players.clone()), (Phase::WaitResponse, vec![2]));
++        assert_eq!(offered(&st, 2), vec![ActionType::Ron, ActionType::Pass]);
++        step(&mut st, 2, ActionType::Pass, None);
++        assert_eq!(ryukyoku(&st).as_deref(), Some("suukansansen"));
++
++        let mut st = after_fourth_kan(&ron);
++        step(&mut st, 2, ActionType::Ron, Some(64));
++        assert_eq!((logged(&st, "hora").len(), ryukyoku(&st)), (1, None));
++    }
++
++    #[test]
++    fn four_kans_by_one_seat_play_on() {
++        // Seat 0 holds all four kans and discards 8p. Seat 1 (its shimocha) holding 8p8p8p 6p7p is offered chi and
++        // pon but no daiminkan; passed, the kyoku plays on (seat 1 draws), as it does when nobody can claim.
++        let seat0 = || vec![ankan(27), ankan(28), ankan(29), ankan(30)];
++        let others = [vec![2, 6, 10, 18, 22, 26, 38, 42, 46, 74, 78, 82, 130], vec![3, 7, 11, 19, 23, 27, 39, 43, 47, 75, 79, 83, 134]];
++        let calls = vec![65, 66, 67, 56, 60, 0, 4, 8, 12, 36, 72, 76, 100];
++        let none = vec![1, 13, 25, 37, 41, 49, 73, 77, 85, 97, 125, 129, 133];
++        for (hand1, claims) in [(calls, true), (none, false)] {
++            let hands = [vec![124, 64], hand1, others[0].clone(), others[1].clone()];
++            let mut st = table([seat0(), vec![], vec![], vec![]], hands, 0, 64);
++            step(&mut st, 0, ActionType::Discard, Some(64));
++            if claims {
++                assert_eq!(st.active_players, vec![1]);
++                let o = offered(&st, 1);
++                assert!(o.contains(&ActionType::Pon) && o.contains(&ActionType::Chi) && !o.contains(&ActionType::Daiminkan));
++                step(&mut st, 1, ActionType::Pass, None);
++            }
++            assert_eq!(ryukyoku(&st), None);
++            assert_eq!((st.phase, st.current_player), (Phase::WaitAct, 1));
++        }
++    }
++
++    #[test]
++    fn four_riichi_end_the_kyoku() {
++        // Seats 1-3 in riichi; seat 0 declares with a W discard (then waiting on 1p4p). Seat 2 waits on W (riichi):
++        // passed, the kyoku ends on it with the 4th stick on the table (stock played on to a discard nobody could
++        // claim); won, it is a win. With seat 2 waiting on N instead nobody can claim, and it ends too.
++        let hand0 = vec![1, 5, 9, 13, 18, 21, 25, 29, 33, 37, 38, 41, 45, 116];
++        let ron2 = vec![0, 4, 8, 12, 17, 20, 24, 28, 32, 72, 76, 80, 117];
++        let mut no_ron2 = ron2.clone();
++        no_ron2[12] = 121;
++        let riichi = |hand2: &Vec<u8>| {
++            let hands = [hand0.clone(), vec![2, 14, 26, 40, 53, 64, 74, 86, 98, 110, 114, 122, 126], hand2.clone(),
++                         vec![3, 15, 27, 42, 54, 65, 75, 87, 99, 111, 115, 123, 127]];
++            let mut st = table([vec![], vec![], vec![], vec![]], hands, 0, 116);
++            for s in 1..4 {
++                st.players[s].riichi_declared = true;
++                st.players[s].score = 24000;
++            }
++            st.riichi_sticks = 3;
++            step(&mut st, 0, ActionType::Riichi, None);
++            step(&mut st, 0, ActionType::Discard, Some(116));
++            st
++        };
++        let mut st = riichi(&ron2);
++        assert_eq!(offered(&st, 2), vec![ActionType::Ron, ActionType::Pass]);
++        step(&mut st, 2, ActionType::Pass, None);
++        assert_eq!(ryukyoku(&st).as_deref(), Some("suucha_riichi"));
++        assert_eq!((logged(&st, "reach_accepted").len(), st.riichi_sticks), (1, 4));
++
++        let mut st = riichi(&ron2);
++        step(&mut st, 2, ActionType::Ron, Some(116));
++        assert_eq!((logged(&st, "hora").len(), ryukyoku(&st)), (1, None));
++
++        let st = riichi(&no_ron2);
++        assert_eq!(ryukyoku(&st).as_deref(), Some("suucha_riichi"));
++    }
++
++    #[test]
++    fn four_winds_end_the_kyoku() {
++        // Every seat's first discard is East. The 4th East can never be claimed (all four are out, and a wait on
++        // East is furiten for every seat), so the kyoku ends on the discard nobody could claim, as in stock.
++        let mut st = GameState::new(2, false, Some(1), 0, GameRule::default_tenhou());
++        st._initialize_round(0, 0, 0, 0, None, Some(vec![25000; 4]));
++        for s in 0..4u8 {
++            // 1m 4m 7m 1p 4p 7p 1s 4s 7s P F C E, each seat its own copies
++            let mut h: Vec<u8> = [0, 3, 6, 9, 12, 15, 18, 21, 24, 31, 32, 33, 27].iter().map(|k| k * 4 + s).collect();
++            if s == 0 {
++                h.push(4);
++            }
++            st.players[s as usize].hand = h;
++        }
++        st.drawn_tile = Some(4);
++        let n = st.wall.tiles.len();
++        st.wall.tiles[n - 3..].copy_from_slice(&[33, 34, 35]); // the next draws: 9m for seats 1, 2 and 3
++        for s in 0..4u8 {
++            assert_eq!(ryukyoku(&st), None);
++            step(&mut st, s, ActionType::Discard, Some(108 + s));
++        }
++        assert_eq!(ryukyoku(&st).as_deref(), Some("sufuurenta"));
++    }
++}
 --- a/src/agari.rs
 +++ b/src/agari.rs
 @@ -242,4 +242,112 @@
@@ -2011,3 +2525,14 @@
                  // Reset BaBei flag for non-Hule actions; ron-on-kita needs it in Hule handler
                  if !matches!(action, Action::BaBei { .. }) {
                      self.last_action_was_babei = false;
+--- a/src/state/event_handler.rs
++++ b/src/state/event_handler.rs
+@@ -864,7 +864,7 @@
+                                 p.hand.clone(),
+                                 p.melds.clone(),
+                             );
+-                            tenpai[i] = calc.is_tenpai();
++                            tenpai[i] = calc.is_tenpai_with(self.rule.karaten_in_hand);
+                         }
+                     }
+                     let num_tp = tenpai.iter().filter(|&&t| t).count();

@@ -5,7 +5,7 @@
 Apache-2.0 (`riichienv-core/LICENSE`, taken from the riichienv 0.4.8 wheel;
 the crate ships no license file of its own). yamawake-mahjong-arena links it statically.
 
-The fork changes twelve files (`riichienv-core.patch`, against the crates.io
+The fork changes thirteen files (`riichienv-core.patch`, against the crates.io
 source, made with `diff -u` per file with `a/` and `b/` labels). It adds
 `shanten::HandShanten` (marked "yamawake patch"): a hand's Nyanten suit keys
 and chiitoitsu/kokushi tallies, giving the shanten with one tile added or
@@ -69,6 +69,22 @@ where stock does not (marked "yamawake patch"; tested in `src/tests.rs`,
   tile leaves that riichi unaccepted (no stick), and a `ryukyoku`'s `deltas`
   are its payments only (stock kept the riichi sticks in them unless noten
   payments overwrote them).
+- `karaten_in_hand` (off in both presets): a wait only on the fifth copy of
+  a type held four times in the hand is tenpai too (riichi, its discards,
+  the exhaustive draw's tenpai, the observation's waits; `HandEvaluator`'s
+  `is_tenpai_with` and `get_waits_u8_with`).
+- Always, with no flag (yamawake 0.20.0; tested in `src/tests.rs`,
+  `kan_and_abort_tests`): four kans at most in a kyoku, as on Tenhou
+  (`GameState::kans_made`). No 5th kan is offered (ankan, kakan or
+  daiminkan), also when one seat holds all four and the kyoku plays on;
+  stock offered one, and its rinshan draw took the face-up first dora
+  indicator. With four kans by two or more seats
+  (`four_kans_by_two_or_more`), the discard after the 4th kan can only be
+  won on (no chi, pon or kan), as on Tenhou. And a discard
+  everyone passed gets the abortive-draw check of a discard nobody could
+  claim: stock skipped it, so after a passed win on that discard, or on
+  the 4th riichi's declaration tile, the kyoku played on to a discard
+  nobody could claim before it ended (suukansansen, suucha riichi).
 
 With these, 20,000 evenly spaced Tenhou Houou logs (2016-2020) play again move
 for move on walls built from the logs (`docs/arena.md`).

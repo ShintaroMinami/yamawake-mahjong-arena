@@ -146,7 +146,8 @@ impl GameStateLegalActions for GameState {
             }
 
             // 3. Kan (Ankan / Kakan)
-            if self.wall.drawable_count > 0 && self.drawn_tile.is_some() {
+            // yamawake patch: no 5th kan in a kyoku (`kans_made`)
+            if self.wall.drawable_count > 0 && self.drawn_tile.is_some() && self.kans_made() < 4 {
                 let mut counts = [0; 34];
                 for &t in &self.players[pid_us].hand {
                     let idx = t as usize / 4;
@@ -322,8 +323,12 @@ impl GameStateLegalActions for GameState {
             }
         }
 
+        // yamawake patch: the discard after a 4th kan by two or more seats can only be won on
+        // (`four_kans_by_two_or_more`): no chi, pon or kan on it.
+        let calls = !self.four_kans_by_two_or_more();
+
         // 2. Pon / Kan
-        if !self.players[i_us].riichi_declared && self.wall.drawable_count > 0 {
+        if calls && !self.players[i_us].riichi_declared && self.wall.drawable_count > 0 {
             let count = hand.iter().filter(|&&t| t / 4 == tile / 4).count();
             if count >= 2 && hand.len() >= 3 {
                 let check_pon_kuikae = |consumes: &Vec<u8>| -> bool {
@@ -378,7 +383,8 @@ impl GameStateLegalActions for GameState {
                     }
                 }
             }
-            if count >= 3 {
+            // yamawake patch: no 5th kan in a kyoku (`kans_made`)
+            if count >= 3 && self.kans_made() < 4 {
                 let consumes: Vec<u8> = hand
                     .iter()
                     .filter(|&&t| t / 4 == tile / 4)
@@ -396,7 +402,8 @@ impl GameStateLegalActions for GameState {
 
         // 3. Chi
         let is_shimocha = i == (pid + 1) % 4;
-        if !self.players[i_us].riichi_declared
+        if calls
+            && !self.players[i_us].riichi_declared
             && self.wall.drawable_count > 0
             && is_shimocha
             && hand.len() >= 3

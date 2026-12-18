@@ -774,3 +774,58 @@ def test_score_wins_on_the_first_turn():
         assert {x: w[x] for x in ("han", "fu", "yaku", "yakuman")} == \
             {x: o["tsumo"][x] for x in ("han", "fu", "yaku", "yakuman")}
         assert (yakuman in w["yaku"]) if yakuman else not ({35, 36} & set(w["yaku"]))
+
+
+def _start(tehais):
+    return {"type": "start_kyoku", "bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0, "oya": 0,
+            "scores": [25000] * 4, "dora_marker": "9s", "tehais": [h.split() for h in tehais]}
+
+
+def _ankans(seat, tiles, draws):
+    """Ankans of `tiles` by the seat, each followed by its rinshan draw."""
+    return [e for t, d in zip(tiles, draws) for e in ({"type": "ankan", "actor": seat, "consumed": [t] * 4},
+                                                       {"type": "tsumo", "actor": seat, "pai": d})]
+
+
+def _cut(seat, pai, reach=False):
+    """The seat's draw of `pai` and its tsumogiri, declaring riichi with it if `reach`."""
+    return ([{"type": "tsumo", "actor": seat, "pai": pai}] + [{"type": "reach", "actor": seat}] * reach
+            + [{"type": "dahai", "actor": seat, "pai": pai, "tsumogiri": True}])
+
+
+def _types(events, seat):
+    return sorted(a["type"] for a in legal_actions({"events": events, "seat": seat}))
+
+
+def _ends(events, seat, actions):
+    """The kyoku's end after each action of the seat ("hora" or the ryukyoku's reason) and the draws before it."""
+    out = play_out([{"events": events, "seat": seat, "actions": actions, "samples": [{"seed": 0}]}],
+                   players="tsumogiri", record_events=True)[0]
+    return [(r["end"] if r["end"] == "hora" else r["ryukyoku"]["reason"],
+             sum(e["type"] == "tsumo" for e in r["events"])) for r, in out]
+
+
+def test_kans_and_the_abortive_draws_on_a_passed_discard():
+    """As on Tenhou: no 5th kan; the discard after a 4th kan by two or more seats can only be won on, and passed it ends
+    the kyoku; four kans by one seat play on; a passed win on the 4th riichi's declaration tile ends the kyoku."""
+    # Seat 0 makes three kans and seat 1 the 4th, then discards 8p; seat 2 holds 8p8p and wins on it (ittsu).
+    ev = [_start(["E E E E S S S S W W W W P", "N N N N 1m 2m 3m 4m 6m 7m 8m 1p 2p",
+                  "1m 2m 3m 4m 5m 6m 7m 8m 9m 8p 8p 1s 1s", "1m 2m 3m 4m 6m 7m 8m 1p 2p 3p 1s 2s 3s"]),
+          {"type": "tsumo", "actor": 0, "pai": "P"}, *_ankans(0, "ESW", "FFC"),
+          {"type": "dahai", "actor": 0, "pai": "C", "tsumogiri": True},
+          {"type": "tsumo", "actor": 1, "pai": "9s"}, *_ankans(1, "N", ["8p"]),
+          {"type": "dahai", "actor": 1, "pai": "8p", "tsumogiri": True}]
+    assert _types(ev, 2) == ["hora", "none"]
+    assert _ends(ev, 2, [{"type": "none"}, {"type": "hora"}]) == [("suukansansen", 0), ("hora", 0)]
+    # Seat 0 makes all four kans and discards 8p: seat 1 holding 8p8p8p 6p7p may chi or pon, not kan.
+    ev = [_start(["E E E E S S S S W W W W N", "8p 8p 8p 6p 7p 1m 2m 3m 4m 1s 2s 3s 9s",
+                  "1m 2m 3m 5m 6m 7m 1p 2p 3p 1s 2s 3s F", "1m 2m 3m 5m 6m 7m 1p 2p 3p 1s 2s 3s C"]),
+          {"type": "tsumo", "actor": 0, "pai": "N"}, *_ankans(0, "ESWN", ["N", "N", "P", "8p"]),
+          {"type": "dahai", "actor": 0, "pai": "8p", "tsumogiri": True}]
+    assert _types(ev, 1) == ["chi", "none", "pon"]
+    # Seats 1-3 declare riichi, then seat 0 with a W that seat 2 (tanki W) can win on.
+    ev = [_start(["1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 1p 2p 3p", "1m 2m 3m 4m 5m 6m 7m 8m 9m 9p 9p 7s 8s",
+                  "1m 2m 3m 4m 5m 6m 7m 8m 9m 1s 2s 3s W", "2p 3p 4p 5p 6p 7p 2s 3s 4s 6s 7s E E"]),
+          *_cut(0, "N"), *_cut(1, "S", True), *_cut(2, "F", True), *_cut(3, "C", True), *_cut(0, "W", True)]
+    assert _types(ev, 2) == ["hora", "none"]
+    assert _ends(ev, 2, [{"type": "none"}, {"type": "hora"}]) == [("suucha_riichi", 0), ("hora", 0)]
