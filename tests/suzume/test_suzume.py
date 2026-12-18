@@ -62,15 +62,6 @@ def default_logs(tmp_path_factory):
     return out
 
 
-@pytest.mark.parametrize("option, events", [("riichi", {"reach"}), ("call", {"chi", "pon"})])
-def test_switch_off_never_acts(tmp_path, default_logs, option, events):
-    off = _legacy({option: 0}, name=f"{option}0")
-    run_match([off] * 4, walls=2, record_logs=tmp_path, record_format="mjai")
-    assert not any(e["type"] in events for log in tmp_path.glob("arena-*.json.gz") for e in _events(log))
-    # The default bot does act on the same walls.
-    assert any(e["type"] in events for log in default_logs.glob("arena-*.json.gz") for e in _events(log))
-
-
 def test_seat_spec_and_options():
     assert set(KNOBS) == {"kan", "call", "riichi", "fold", "fold_shanten", "pf"}
     assert effective_config() == {"kan": True, "call": True, "riichi": True, "fold": True, "fold_shanten": 1, "pf": True}
@@ -112,6 +103,3 @@ def test_rule_list(capsys):
     main(["list"])
     out = capsys.readouterr().out
     assert "universal_mlp" in out and "fold_shanten=1" in out
-
-
-

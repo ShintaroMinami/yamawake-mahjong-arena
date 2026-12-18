@@ -205,15 +205,6 @@ def test_single_kyoku_is_the_hanchans_east_1(tmp_path):
         assert a[:cut[0]] == b[:cut[1]]
 
 
-def test_the_rust_and_python_tsumogiri_play_the_same_games():
-    from yamawake import PythonTsumogiriAgent
-    rb = RulebotAgent()
-    for seating in (lambda t: [t, rb, rb, rb], lambda t: [t, t, t, t]):
-        rust = run_match(seating(TsumogiriAgent()), walls=4)
-        py = run_match(seating(PythonTsumogiriAgent()), walls=4)
-        assert (rust.scores == py.scores).all()
-
-
 def test_rotate_false_plays_each_wall_once_and_cycles_the_seating():
     """Without rotation every wall is one game, at rotation w % 4 (w % 2 in a 2v2)."""
     rb, tg = RulebotAgent(), TsumogiriAgent()

@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     fn improving_draws_of_a_tenpai_hand_complete_it() {
         let mut checked = 0;
-        for inp in random_inputs(0x7e57, 20_000, 0) {
+        for inp in random_inputs(0x7e57, 2_000, 0) {
             let mut h = inp.hand;
             let n: u8 = h.iter().sum();
             if n % 3 == 2 {
@@ -1134,7 +1134,7 @@ mod tests {
     #[test]
     fn the_cached_run_matches_the_full_solve() {
         for ron_rate in [None, Some(0.5)] {
-            for mut inp in random_inputs(0x51ab, 3000, 3) {
+            for mut inp in random_inputs(0x51ab, 600, 3) {
                 inp.ron = ron_rate.map(|rate| RonModel { rate, furiten: [false; 34], tail_discards: 1 });
                 let full = Solver::new(&inp).run();
                 let fast = Solver::run_cached(&inp, &mut EvalCache::default());

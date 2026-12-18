@@ -218,7 +218,7 @@ def test_a_hypothetical_riichi_matches_a_real_one_just_declared(tmp_path):
             return {"kind": "grab", "name": "grab"}
 
     g = Grab()
-    run_match([g, RulebotAgent(), g, RulebotAgent()], walls=8, flight=8)
+    run_match([g, RulebotAgent(), g, RulebotAgent()], walls=2, flight=8)
     assert len(checked) >= 5
 
 

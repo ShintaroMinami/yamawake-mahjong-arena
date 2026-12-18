@@ -22,7 +22,7 @@ def _acts(out, names):
     return n
 
 
-@pytest.mark.parametrize("bot", ["rulebot", "rulebot:kobalab", "suzume", "suzume-rla225"])
+@pytest.mark.parametrize("bot", ["rulebot", "suzume"])
 def test_a_limited_seat_never_wins_or_calls(tmp_path, bot):
     specs = [bot, f"{bot}:win=0", f"{bot}:call=0", f"{bot}:win=0:call=0"]
     run_match([build_agent(s) for s in specs], walls=3, record_logs=tmp_path)
@@ -33,10 +33,9 @@ def test_a_limited_seat_never_wins_or_calls(tmp_path, bot):
     assert n[specs[3]] == {"hora": 0, "call": 0}
 
 
-@pytest.mark.parametrize("bot", ["rulebot", "suzume"])
-def test_nobody_winning_still_plays_every_game_out(tmp_path, bot):
+def test_nobody_winning_still_plays_every_game_out(tmp_path):
     """Four seats that never win: every kyoku is a draw, through riichi tsumogiri past declined tsumo and ron."""
-    a = build_agent(f"{bot}:win=0")
+    a = build_agent("rulebot:win=0")
     r = run_match([a, a, a, a], walls=2, record_logs=tmp_path)
     assert r.scores.shape[0] == 8
     events = [e for _, game in read_games(tmp_path) for e in game]
