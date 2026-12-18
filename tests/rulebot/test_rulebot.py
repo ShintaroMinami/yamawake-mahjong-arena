@@ -23,7 +23,7 @@ def test_the_standard_rulebot_kans_but_never_daiminkan(tmp_path):
     """STANDARD declares ankan / kakan (never daiminkan); with `kan` off, none."""
     def kans(config, out):
         rb = RulebotAgent(config)
-        run_match([rb, rb, rb, rb], walls=10, flight=40, record_logs=out)
+        run_match([rb, rb, rb, rb], walls=10, flight=40, record_logs=out, record_format="mjai")
         seen = {"ankan": 0, "kakan": 0, "daiminkan": 0}
         for f in out.glob("*.gz"):
             for line in gzip.open(f, "rt"):

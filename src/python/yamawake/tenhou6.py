@@ -1,7 +1,7 @@
 """Convert an mjai log into the tenhou.net/6 JSON replay format.
 
-The arena records its games as mjai (`match._write_logs`, the corpus
-format). That is the right thing to train on and the wrong thing to *watch*:
+The arena records its games as records or mjai (`run_match(record_format=...)`).
+That is the right thing to train on and the wrong thing to *watch*:
 to look at a hand you want the tenhou replay viewer, which reads the
 "tenhou.net/6" JSON dialect. This module is the bridge.
 

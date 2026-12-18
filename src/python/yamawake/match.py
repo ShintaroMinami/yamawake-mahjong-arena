@@ -473,8 +473,8 @@ def run_match(players: list, walls: int | None = None,
               out: str | Path | None = None,
               save_scores: str | Path | None = None, progress=None,
               single_kyoku: bool = False, play_stats: bool = False,
-              game_rule: str = "tenhou", record_format: str = "mjai",
-              karaten_in_hand: bool = False) -> MatchResult:
+              game_rule: str = "tenhou", record_format: str = "records",
+              karaten_in_hand: bool = False, record_compress: bool = True) -> MatchResult:
     """Play `walls` x 4 hanchan (x 2 for a 2v2) and return every slot's standing.
 
     Args:
@@ -502,16 +502,19 @@ def run_match(players: list, walls: int | None = None,
         rule: Uma/oka rule (`rules.UmaRule`; anything with `final_pt`),
             `rules.DEFAULT_RULE` by default.
         flight: Games in flight in the core.
-        record_logs: Write every game as `<dir>/<id>.json.gz` in the corpus
-            format, with the agents' names in `start_game`. Games with a
-            suzume player also get
-            `<id>.suzume.json`: `[mjai log index, seat, deciding rule]` per
-            suzume decision.
-        record_format: `"mjai"` (the default, as above) or `"records"`: the
-            games as one records directory (`yamawake.records`,
-            `docs/records.md`) at `record_logs`, which must be new or empty;
-            its meta holds the protocol and the agents, and suzume's
-            decisions go to `suzume_traces.json` (per game, as above).
+        record_logs: Write every game to this directory, as `record_format`
+            says, with the agents' names in `start_game`.
+        record_format: `"records"` (the default since 0.21.0): the games as
+            one records directory (`yamawake.records`, `docs/records.md`) at
+            `record_logs`, which must be new or empty; its meta holds the
+            protocol and the agents, and suzume's decisions go to
+            `suzume_traces.json` (per game, as for mjai). `"mjai"`: every game
+            as `<dir>/<id>.json.gz` in the corpus format; games with a
+            suzume player also get `<id>.suzume.json`: `[mjai log index,
+            seat, deciding rule]` per suzume decision.
+        record_compress: The records' arrays in one deflated `arrays.npz`
+            (the default); False writes one `.npy` each, to memory-map.
+            Records only.
         out: Append the result (without the raw arrays) to this jsonl.
         save_scores: Write the raw `scores` and `seat_of_slot` to this `.npz`.
             The jsonl keeps aggregates only, so without this any later question
@@ -557,6 +560,8 @@ def run_match(players: list, walls: int | None = None,
     rule = rule or DEFAULT_RULE
     if record_format not in ("mjai", "records"):
         raise ValueError(f"record_format is mjai or records, got {record_format!r}")
+    if not record_compress and record_format != "records":
+        raise ValueError("record_compress=False is for record_format='records' (mjai logs are gzipped)")
     if record_format == "records" and record_logs is not None and Path(record_logs).exists() \
             and any(Path(record_logs).iterdir()):
         raise FileExistsError(f"{record_logs} is not empty")       # before playing, not after
@@ -615,7 +620,7 @@ def run_match(players: list, walls: int | None = None,
                           **dict(zip(A1_OPTION_KEYS, np.array(options, dtype=np.int64).transpose(2, 0, 1)))}
                          if play_stats else None, timing, cpu_seconds)
     if record_logs is not None and record_format == "records":
-        _write_records(Path(record_logs), logs, scores, seat_of_slot, players, result, traces)
+        _write_records(Path(record_logs), logs, scores, seat_of_slot, players, result, traces, record_compress)
     elif record_logs is not None:
         _write_logs(Path(record_logs), logs, seat_of_slot, players, plan.wall_tag, traces)
     if save_scores is not None:
@@ -677,13 +682,13 @@ def _seat_names(players: list, seat_of_slot: np.ndarray) -> list[list[str]]:
 
 
 def _write_records(out_dir: Path, logs: list[list[str]], scores: np.ndarray, seat_of_slot: np.ndarray,
-                   players: list, result: MatchResult, traces: list | None = None) -> None:
-    """Write the games as one records directory (`yamawake.records`)."""
+                   players: list, result: MatchResult, traces: list | None = None, compress: bool = True) -> None:
+    """Write the games as one records directory (`yamawake.records`), its arrays compressed or not."""
     from yamawake.records import RecordWriter      # not at import: `python -m yamawake.records` runs it
     w = RecordWriter()
     for log, final, names in zip(logs, scores, _seat_names(players, seat_of_slot)):
         w.add_game([json.loads(line) for line in log], scores=[int(s) for s in final], names=names)
-    w.save(out_dir, {"source": {"run_match": result.protocol, "agents": result.agents}})
+    w.save(out_dir, {"source": {"run_match": result.protocol, "agents": result.agents}}, compress)
     if traces is not None:
         (out_dir / "suzume_traces.json").write_text(json.dumps([[list(t) for t in tr] for tr in traces]))
 

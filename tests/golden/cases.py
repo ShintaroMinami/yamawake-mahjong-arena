@@ -38,7 +38,7 @@ def play(name: str) -> dict:
     agents = [build_agent(s) for s in specs]
     players = lineup(*agents, mode=mode) if mode else agents
     with tempfile.TemporaryDirectory() as tmp:
-        r = run_match(players, walls=walls, single_kyoku=single, record_logs=tmp)
+        r = run_match(players, walls=walls, single_kyoku=single, record_logs=tmp, record_format="mjai")
         logs = sorted(Path(tmp).glob("arena-*.json.gz"))
         digests = [hashlib.sha256(gzip.open(f, "rb").read()).hexdigest() for f in logs]
     return {"seats": list(specs), "mode": mode, "walls": walls, "single_kyoku": single,

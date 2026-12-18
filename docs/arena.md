@@ -39,8 +39,9 @@ uv run yamawake-arena --players rulebot rulebot:kobalab rulebot rulebot \
 | `--karaten-in-hand` | 手牌に 4 枚ある牌の 5 枚目だけを待つ形も聴牌にする（0.19.7 から。下記） |
 | `--out FILE` | 結果の集計を jsonl に追記する |
 | `--save-scores FILE` | 対局ごとの最終点と席の並びを npz に書く |
-| `--record-logs DIR` | 全対局の牌譜を mjai 形式（gzip）で書き出す |
-| `--record-format mjai\|records` | `--record-logs` の形式（0.17.0 から）。`records` は配列に詰めた 1 つのディレクトリ（[`records.md`](records.md)。新しいか空のディレクトリに書く） |
+| `--record-logs DIR` | 全対局の牌譜を書き出す。既定は records 形式（[`records.md`](records.md)）で、新しいか空のディレクトリに書く |
+| `--record-format records\|mjai` | `--record-logs` の形式（0.17.0 から）。`records`（既定）は配列に詰めた 1 つのディレクトリ、`mjai` は対局ごとの mjai の gzip。0.21.0 から既定が `mjai` から `records` に変わった |
+| `--no-record-compress` | records の配列を圧縮せず、配列ごとの `.npy` に書く（mmap で読める）。既定は 1 つの `arrays.npz` に圧縮（0.21.0 から） |
 | `--no-stats` | 和了率などの統計を出さない（統計は牌譜から集計するので、約 3% 遅くなる） |
 | `--flight N` | 同時に進める対局の数（既定 256） |
 

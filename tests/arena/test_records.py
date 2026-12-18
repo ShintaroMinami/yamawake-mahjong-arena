@@ -1,14 +1,16 @@
-"""yamawake records (docs/records.md): exact round trips, the Tenhou-style subset, concatenation."""
+"""yamawake records (docs/records.md): exact round trips in both layouts, the Tenhou-style subset,
+concatenation, pack / unpack."""
 from __future__ import annotations
 
 import gzip
 import json
+import shutil
 
 import numpy as np
 import pytest
 
 from yamawake import RulebotAgent, TsumogiriAgent, blob_for_wall, lineup, play_games, run_match
-from yamawake.records import OPS, RecordWriter, Records, convert, final_scores
+from yamawake.records import NPZ, OPS, RecordWriter, Records, convert, final_scores, main, repack
 
 NAMES = ["a", "b", "c", "d"]
 
@@ -22,15 +24,29 @@ def games():
     return list(zip(scores, logs))
 
 
-def _write(tmp_path, games, name="rec"):
+def _write(tmp_path, games, name="rec", compress=True):
     w = RecordWriter()
     for scores, log in games:
         w.add_game([json.loads(line) for line in log], scores=scores, names=NAMES)
-    return Records(w.save(tmp_path / name))
+    return Records(w.save(tmp_path / name, compress=compress))
 
 
-def test_engine_logs_round_trip_exactly(tmp_path, games):
-    r = _write(tmp_path, games)
+def _layout(path) -> tuple[bool, int]:
+    """(an arrays.npz, the .npy files) in a directory."""
+    return (path / NPZ).is_file(), len(list(path.glob("*.npy")))
+
+
+def _same_arrays(a: Records, b: Records) -> None:
+    assert set(a.a) == set(b.a)
+    for name in a.a:
+        assert a[name].dtype == b[name].dtype and np.array_equal(a[name], b[name]), name
+
+
+@pytest.mark.parametrize("compress", [True, False], ids=["npz", "npy"])
+def test_engine_logs_round_trip_exactly(tmp_path, games, compress):
+    r = _write(tmp_path, games, compress=compress)
+    assert r.compressed is compress and r.meta["compressed"] is compress
+    assert _layout(r.path) == ((True, 0) if compress else (False, len(r.a)))
     assert len(r) == len(games)
     for g, (scores, log) in enumerate(games):
         lines = r.lines(g)
@@ -80,6 +96,44 @@ def test_tenhou_style_logs_keep_what_they_have(tmp_path, games):
         assert r.events(g) == want
 
 
+def test_both_layouts_hold_the_same_arrays(tmp_path, games):
+    """Compressed, one arrays.npz, each array decompressed on its first access and read-only like the
+    memory-mapped *.npy; a directory whose files disagree with meta.json's `compressed` is refused."""
+    z, m = _write(tmp_path, games, "z"), _write(tmp_path, games, "m", compress=False)
+    assert "events" not in z.a._loaded and z.a.shapes["events"] == m["events"].shape
+    _same_arrays(z, m)
+    assert not z["events"].flags.writeable and not m["events"].flags.writeable
+    assert all(z.lines(g) == m.lines(g) for g in range(len(z)))
+    shutil.copy(m.path / "events.npy", z.path)
+    with pytest.raises(ValueError, match="compressed=True"):
+        Records(z.path)
+    shutil.copy(z.path / NPZ, m.path)
+    with pytest.raises(ValueError, match="compressed=False"):
+        Records(m.path)
+
+
+def test_pack_and_unpack_give_the_same_arrays(tmp_path, games):
+    """`unpack` to *.npy and `pack` back: the same arrays and lines, meta.json but `compressed`, the
+    other files copied."""
+    z = _write(tmp_path, games, "z")
+    (z.path / "suzume_traces.json").write_text("[]")
+    main(["unpack", str(z.path), str(tmp_path / "m")])
+    m = Records(tmp_path / "m")
+    assert not m.compressed and _layout(m.path) == (False, len(z.a))
+    back = Records(repack(m.path, tmp_path / "z2", compress=True))
+    assert back.compressed and _layout(back.path) == (True, 0)
+    for r in (m, back):
+        _same_arrays(z, r)
+        assert {k: v for k, v in r.meta.items() if k != "compressed"} == \
+            {k: v for k, v in z.meta.items() if k != "compressed"}
+        assert r.players == z.players and (r.path / "suzume_traces.json").read_text() == "[]"
+        assert [r.lines(g) for g in range(len(r))] == [z.lines(g) for g in range(len(z))]
+    main(["pack", str(m.path), str(tmp_path / "z3")])
+    _same_arrays(z, Records(tmp_path / "z3"))
+    with pytest.raises(FileExistsError):
+        repack(z.path, m.path)
+
+
 def test_directories_concatenate_array_by_array(tmp_path, games):
     a, b, both = _write(tmp_path, games[:7], "a"), _write(tmp_path, games[7:], "b"), _write(tmp_path, games, "ab")
     assert a.players == b.players == both.players
@@ -103,10 +157,17 @@ def test_the_writer_refuses_what_it_would_lose(tmp_path, games):
 
 
 def test_run_match_records_the_same_games_as_mjai(tmp_path):
+    """Compressed records by default; uncompressed records or mjai when asked."""
     players = lineup(TsumogiriAgent(), RulebotAgent())
-    m = run_match(players, walls=2, record_logs=tmp_path / "mjai")
-    r = run_match(players, walls=2, record_logs=tmp_path / "rec", record_format="records")
+    m = run_match(players, walls=2, record_logs=tmp_path / "mjai", record_format="mjai")
+    r = run_match(players, walls=2, record_logs=tmp_path / "rec")
     rec = Records(tmp_path / "rec")
+    assert rec.compressed and _layout(rec.path) == (True, 0)
+    run_match(players, walls=2, record_logs=tmp_path / "npy", record_compress=False)
+    npy = Records(tmp_path / "npy")
+    assert not npy.compressed and _layout(npy.path) == (False, len(rec.a))
+    _same_arrays(rec, npy)
+    assert not list((tmp_path / "mjai").glob("*.npy")) and not (tmp_path / "mjai" / "meta.json").exists()
     assert len(rec) == r.games == m.games
     assert rec.meta["source"]["run_match"]["walls"] == 2
     files = sorted((tmp_path / "mjai").glob("*.json.gz"))
@@ -117,28 +178,43 @@ def test_run_match_records_the_same_games_as_mjai(tmp_path):
         assert rec.names(g) == json.loads(lines[0])["names"]
         assert rec.scores(g) == r.scores[g].tolist()
     with pytest.raises(FileExistsError):
-        run_match(players, walls=1, record_logs=tmp_path / "rec", record_format="records")
+        run_match(players, walls=1, record_logs=tmp_path / "rec")
+    with pytest.raises(ValueError, match="record_compress"):
+        run_match(players, walls=1, record_logs=tmp_path / "x", record_format="mjai", record_compress=False)
 
 
 def test_convert_reads_a_mjai_directory(tmp_path):
     players = lineup(TsumogiriAgent(), RulebotAgent())
-    r = run_match(players, walls=1, record_logs=tmp_path / "mjai")
+    r = run_match(players, walls=1, record_logs=tmp_path / "mjai", record_format="mjai")
     assert convert(tmp_path / "mjai", tmp_path / "rec") == {"games": r.games, "skipped": 0}
     rec = Records(tmp_path / "rec")
+    main(["convert", str(tmp_path / "mjai"), str(tmp_path / "npy"), "--no-compress"])
+    assert rec.compressed and not Records(tmp_path / "npy").compressed
+    _same_arrays(rec, Records(tmp_path / "npy"))
     assert [i.decode() for i in rec["game_id"]] == [p.name.split(".")[0]
                                                    for p in sorted((tmp_path / "mjai").glob("*.json.gz"))]
     assert [rec.scores(g) for g in range(len(rec))] == r.scores.tolist()
 
 
-def test_the_log_tools_read_records_as_they_read_mjai(tmp_path):
+def test_the_log_tools_read_records_as_they_read_mjai(tmp_path, capsys):
+    """read_games, handstats (its numbers and its printout) and tenhou6: compressed records, uncompressed
+    records and mjai give the same."""
     from yamawake.handstats import collect_all
+    from yamawake.handstats import main as handstats
     from yamawake.records import read_games
     from yamawake.tenhou6 import convert_file, convert_records
     players = lineup(TsumogiriAgent(), RulebotAgent())
-    run_match(players, walls=2, record_logs=tmp_path / "mjai")
-    run_match(players, walls=2, record_logs=tmp_path / "rec", record_format="records")
-    assert list(read_games(tmp_path / "rec")) == list(read_games(tmp_path / "mjai"))
+    run_match(players, walls=2, record_logs=tmp_path / "mjai", record_format="mjai")
+    run_match(players, walls=2, record_logs=tmp_path / "rec")
+    run_match(players, walls=2, record_logs=tmp_path / "npy", record_compress=False)
     name = players[1].describe()["name"]
-    assert collect_all(tmp_path / "rec", name) == collect_all(tmp_path / "mjai", name)
     first = sorted((tmp_path / "mjai").glob("*.json.gz"))[0]
-    assert convert_records(tmp_path / "rec", 0) == convert_file(first)
+    printed = {}
+    for d in ("mjai", "rec", "npy"):
+        handstats([str(tmp_path / d), "--name", name])
+        printed[d] = capsys.readouterr().out.splitlines()[:-1]          # all but the seconds taken
+    for d in ("rec", "npy"):
+        assert list(read_games(tmp_path / d)) == list(read_games(tmp_path / "mjai"))
+        assert collect_all(tmp_path / d, name) == collect_all(tmp_path / "mjai", name)
+        assert printed[d] == printed["mjai"]
+        assert convert_records(tmp_path / d, 0) == convert_file(first)

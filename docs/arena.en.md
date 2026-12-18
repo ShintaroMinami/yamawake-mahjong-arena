@@ -39,8 +39,9 @@ uv run yamawake-arena --players rulebot rulebot:kobalab rulebot rulebot \
 | `--karaten-in-hand` | count a wait on the fifth copy of a tile held four times in the hand as tenpai too (since 0.19.7; see below) |
 | `--out FILE` | appends a summary of the results to a jsonl file |
 | `--save-scores FILE` | writes each game's final scores and seat order to an npz file |
-| `--record-logs DIR` | writes the game logs of all games in mjai format (gzip) |
-| `--record-format mjai\|records` | the format of `--record-logs` (since 0.17.0): `records` writes one directory of arrays ([`records.md`](records.md), Japanese; to a new or empty directory) |
+| `--record-logs DIR` | writes the game logs of all games, by default as records ([`records.md`](records.md), Japanese), which go to a new or empty directory |
+| `--record-format records\|mjai` | the format of `--record-logs` (since 0.17.0): `records` (the default) writes one directory of arrays, `mjai` one gzipped mjai file per game. The default changed from `mjai` to `records` in 0.21.0 |
+| `--no-record-compress` | writes the records' arrays uncompressed, one `.npy` each (memory-mappable), instead of the default one compressed `arrays.npz` (since 0.21.0) |
 | `--no-stats` | skips statistics such as the win rate (they are computed from the game logs, which makes the run about 3% slower) |
 | `--flight N` | number of games run concurrently (default 256) |
 

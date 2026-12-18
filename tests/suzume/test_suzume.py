@@ -46,7 +46,7 @@ def _legacy(config: dict | None = None, name: str = LEGACY) -> SuzumeAgent:
 @pytest.mark.parametrize("make, traces", [(SuzumeAgent, 0), (_legacy, 8)])
 def test_suzume_vs_rulebot_1v3(tmp_path, make, traces):
     a = make()
-    r = run_match(lineup(a, RulebotAgent()), walls=2, flight=8, record_logs=tmp_path)
+    r = run_match(lineup(a, RulebotAgent()), walls=2, flight=8, record_logs=tmp_path, record_format="mjai")
     assert r.protocol["rotations"] == 4 and r.games == 8
     assert sum(s.avg_rank for s in r.slots) == pytest.approx(10.0)
     head = json.loads(gzip.open(sorted(tmp_path.glob("arena-*.json.gz"))[0], "rt").readline())
@@ -58,14 +58,14 @@ def test_suzume_vs_rulebot_1v3(tmp_path, make, traces):
 def default_logs(tmp_path_factory):
     """Four legacy suzume bots (default options) on 2 standard walls, recorded."""
     out = tmp_path_factory.mktemp("default")
-    run_match([_legacy()] * 4, walls=2, record_logs=out)
+    run_match([_legacy()] * 4, walls=2, record_logs=out, record_format="mjai")
     return out
 
 
 @pytest.mark.parametrize("option, events", [("riichi", {"reach"}), ("call", {"chi", "pon"})])
 def test_switch_off_never_acts(tmp_path, default_logs, option, events):
     off = _legacy({option: 0}, name=f"{option}0")
-    run_match([off] * 4, walls=2, record_logs=tmp_path)
+    run_match([off] * 4, walls=2, record_logs=tmp_path, record_format="mjai")
     assert not any(e["type"] in events for log in tmp_path.glob("arena-*.json.gz") for e in _events(log))
     # The default bot does act on the same walls.
     assert any(e["type"] in events for log in default_logs.glob("arena-*.json.gz") for e in _events(log))

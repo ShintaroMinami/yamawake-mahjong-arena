@@ -41,7 +41,8 @@ def _push_set(d: Path, tables: bool = False) -> Path:
 
 def _logs(tmp_path: Path, name: str, agent) -> list[bytes]:
     out = tmp_path / name
-    run_match([agent, RulebotAgent(), agent, RulebotAgent()], walls=2, flight=8, record_logs=out)
+    run_match([agent, RulebotAgent(), agent, RulebotAgent()], walls=2, flight=8, record_logs=out,
+              record_format="mjai")
     return [gzip.decompress(p.read_bytes()) for p in sorted(out.glob("arena-*.json.gz"))]
 
 

@@ -135,7 +135,7 @@ def test_dead_waits():
 def rulebot_logs(tmp_path_factory):
     out = tmp_path_factory.mktemp("rb")
     rb = RulebotAgent()
-    run_match([rb] * 4, walls=2, flight=8, record_logs=out)
+    run_match([rb] * 4, walls=2, flight=8, record_logs=out, record_format="mjai")
     return out
 
 

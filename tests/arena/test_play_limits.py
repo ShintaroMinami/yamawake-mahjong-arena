@@ -1,12 +1,10 @@
 """The play limits `win` / `call` (`agents.PLAY_LIMITS`) of rulebot and suzume: a limited seat never wins or calls."""
 from __future__ import annotations
 
-import gzip
-import json
-
 import pytest
 
 from yamawake import RulebotAgent, build_agent, run_match
+from yamawake.records import read_games
 
 CALLS = ("chi", "pon", "daiminkan")
 
@@ -14,8 +12,7 @@ CALLS = ("chi", "pon", "daiminkan")
 def _acts(out, names):
     """Per player name: how many hora and calls its seats made over the recorded games."""
     n = {name: {"hora": 0, "call": 0} for name in names}
-    for f in out.glob("arena-*.json.gz"):
-        events = [json.loads(line) for line in gzip.open(f, "rt")]
+    for _, events in read_games(out):
         seats = events[0]["names"]
         for e in events:
             if e["type"] == "hora":
@@ -42,7 +39,7 @@ def test_nobody_winning_still_plays_every_game_out(tmp_path, bot):
     a = build_agent(f"{bot}:win=0")
     r = run_match([a, a, a, a], walls=2, record_logs=tmp_path)
     assert r.scores.shape[0] == 8
-    events = [json.loads(line) for f in tmp_path.glob("arena-*.json.gz") for line in gzip.open(f, "rt")]
+    events = [e for _, game in read_games(tmp_path) for e in game]
     assert not any(e["type"] == "hora" for e in events)
     assert any(e["type"] == "reach" for e in events) and any(e["type"] == "ryukyoku" for e in events)
 

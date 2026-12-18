@@ -19,7 +19,7 @@ def one_vs_three(tmp_path_factory):
     """Tsumogiri against three rulebots on 3 standard walls, recorded."""
     out = tmp_path_factory.mktemp("1v3")
     r = run_match(lineup(TsumogiriAgent(), RulebotAgent()), walls=3, flight=12,
-                  record_logs=out / "logs", save_scores=out / "scores.npz")
+                  record_logs=out / "logs", record_format="mjai", save_scores=out / "scores.npz")
     return r, out
 
 
@@ -169,7 +169,7 @@ def test_single_kyoku_games_are_one_east_1_kyoku(tmp_path, players):
     """Every game is East 1, honba 0, 25,000 each, seat 0 dealing, and ends there."""
     tg = TsumogiriAgent()
     agents = [RulebotAgent()] * 4 if players == "rulebot4" else [SuzumeAgent(), tg, tg, tg]
-    r = run_match(agents, walls=3, single_kyoku=True, record_logs=tmp_path,
+    r = run_match(agents, walls=3, single_kyoku=True, record_logs=tmp_path, record_format="mjai",
                   save_scores=tmp_path / "s.npz")
     assert r.games == 12 and r.protocol["game_mode"] == 0 and r.protocol["single_kyoku"]
     files = sorted(tmp_path.glob("arena-*.json.gz"))
@@ -196,8 +196,8 @@ def test_single_kyoku_is_the_hanchans_east_1(tmp_path):
     """Same wall, same seating: the kyoku replays a hanchan's first kyoku event for event."""
     rb = RulebotAgent()
     players = [TsumogiriAgent(), rb, rb, rb]
-    run_match(players, walls=2, single_kyoku=True, record_logs=tmp_path / "e1")
-    run_match(players, walls=2, record_logs=tmp_path / "hc")
+    run_match(players, walls=2, single_kyoku=True, record_logs=tmp_path / "e1", record_format="mjai")
+    run_match(players, walls=2, record_logs=tmp_path / "hc", record_format="mjai")
     for f in sorted((tmp_path / "e1").glob("arena-*.json.gz")):
         a = gzip.open(f, "rt").read().splitlines()
         b = gzip.open(tmp_path / "hc" / f.name, "rt").read().splitlines()
@@ -234,7 +234,8 @@ def test_rotate_false_plays_each_wall_once_and_cycles_the_seating():
 def test_a_seeded_run_continues_with_wall_start(tmp_path):
     """Walls 0..2 of a seed in one run equal walls 0..1 plus a later run of wall 2."""
     players = lineup(TsumogiriAgent(), RulebotAgent())
-    full = run_match(players, walls=3, wall_seed=11, flight=12, record_logs=tmp_path / "logs")
+    full = run_match(players, walls=3, wall_seed=11, flight=12, record_logs=tmp_path / "logs",
+                     record_format="mjai")
     assert "wall_seed 11, from wall 0" in report(full)
     head = run_match(players, walls=2, wall_seed=11, flight=12)
     tail = run_match(players, walls=1, wall_seed=11, wall_start=2, flight=12)

@@ -1,11 +1,11 @@
 # 牌譜の形式（yamawake records）
 
-半荘の牌譜を numpy の配列（`.npy`）に詰めて、1 つのディレクトリに置く形式です。
+半荘の牌譜を numpy の配列に詰めて、1 つのディレクトリに置く形式です。
 yamawake が正式な定義を持ち、他のリポジトリ（tide、mjrelnet など）はこれに合わせます。
 
 - mjai の行との往復は完全に可逆です（yamawake のエンジンが出す行と、文字列として一致）。
 - イベントは 1 件 2 バイトの固定長です。和了・流局・副露の中身は、型の付いた別の表に持ちます。そのため、コーパス全体を Python のループなしに numpy で集計できます（例：`op = events[:, 0] >> 4`）。
-- 圧縮しないので、`np.load(mmap_mode="r")` で任意の半荘・局へ直接読みに行けます。
+- 配列は、既定では 1 つの `arrays.npz` に numpy の deflate で圧縮してまとめます（0.21.0 から）。圧縮しない形（配列ごとの `.npy`）も選べ、こちらは `np.load(mmap_mode="r")` で任意の半荘・局へ直接読みに行けます。2 つの形の配列は同じで、`Records` はどちらも読みます。
 - 他の値から決まるものは持ちません。オフセットも持たず、件数から読み込み時に累積和で求めます。そのため、2 つのディレクトリは配列をつなぐだけで連結できます（`players.json` の添字だけ付け替える）。
 
 読み書きは `yamawake.records` です（0.17.0 から）。
@@ -15,23 +15,37 @@ from yamawake.records import Records, RecordWriter
 
 w = RecordWriter()
 w.add_game(events, scores=final_scores)      # events: mjai の dict（start_game から end_game まで）
-w.save("out/")
+w.save("out/")                               # arrays.npz。compress=False なら配列ごとの .npy
 
-r = Records("out/")
+r = Records("out/")                          # どちらの形も読む
 r.events(0)                                  # 半荘 0 の mjai の dict
 r.lines(0)                                   # エンジンが出すのと同じ mjai の行
 r["events"]                                  # (E, 2) uint8、全局のイベント
 ```
 
-`run_match(record_logs=DIR, record_format="records")`（コマンドラインでは `--record-format records`）で、対局をこの形式で書き出します。mjai の gzip（`.json.gz`）のディレクトリは `python -m yamawake.records convert SRC OUT` で変換できます。
+`run_match(record_logs=DIR)`（コマンドラインでは `--record-logs DIR`）は、0.21.0 から既定で対局をこの形式（圧縮）で書き出します。0.20.0 までの既定は mjai の gzip でした。`record_compress=False`（`--no-record-compress`）で圧縮しない形に、`record_format="mjai"`（`--record-format mjai`）で mjai の gzip になります。
+
+``` bash
+python -m yamawake.records convert SRC OUT     # mjai の gzip（.json.gz）のディレクトリから。--no-compress で .npy
+python -m yamawake.records unpack SRC OUT      # arrays.npz を配列ごとの .npy に（mmap で読むとき）
+python -m yamawake.records pack SRC OUT        # .npy を 1 つの arrays.npz に
+```
+
+`unpack`・`pack` は新しいディレクトリに書き、配列は変えません。`meta.json` は `compressed` だけを変え、ほかのファイル（`suzume_traces.json` など）はそのまま写します。
 
 ## 1. ファイル
 
 | ファイル | 中身 |
 |---|---|
-| `meta.json` | `format`（`"yamawake-records"`）、`version`（今は 1）、半荘・局・イベントの数。ほかに出どころ（`source`）など自由な欄 |
+| `meta.json` | `format`（`"yamawake-records"`）、`version`（今は 1）、半荘・局・イベントの数、`compressed`（配列の置き方）。ほかに出どころ（`source`）など自由な欄 |
 | `players.json` | プレイヤー名の一覧（`game_player` の添字の先） |
-| `*.npy` | 下の配列。リトルエンディアン |
+| `arrays.npz` | `compressed` が `true` のとき。下の配列を `np.savez_compressed` でまとめたもの（配列の名前がキー） |
+| `*.npy` | `compressed` がない（0.20.0 までに書いたもの）か `false` のとき。下の配列を 1 つずつ（ファイル名が配列の名前） |
+
+- 配列はリトルエンディアンです。
+- 1 つのディレクトリには片方の置き方だけを置きます。`meta.json` と合わないファイルがあれば、`Records` は `ValueError` で断ります。
+- 圧縮した形は、配列ごとに初めて使うときに展開します（形は `.npy` のヘッダーから読むので、開くだけでは展開しません）。展開した配列は、mmap と同じく書き込みできません。
+- 配列が同じなので `version` は 1 のままです。0.20.0 までの `Records` は圧縮した形を読めないので、`unpack` で `.npy` にしてから渡します。
 
 ## 2. 半荘（G 件）
 

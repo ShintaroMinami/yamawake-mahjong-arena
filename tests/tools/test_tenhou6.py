@@ -16,7 +16,7 @@ def recorded(tmp_path_factory):
 
     out = tmp_path_factory.mktemp("logs")
     rb = RulebotAgent()
-    run_match([TsumogiriAgent(), rb, rb, rb], walls=1, record_logs=out)
+    run_match([TsumogiriAgent(), rb, rb, rb], walls=1, record_logs=out, record_format="mjai")
     return sorted(out.glob("*.json.gz"))[:2]
 
 

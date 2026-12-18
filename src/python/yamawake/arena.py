@@ -136,9 +136,11 @@ def main(argv: list[str] | None = None) -> None:
                          "to add new ones")
     ap.add_argument("--flight", type=int, default=256)
     ap.add_argument("--record-logs", default=None, help="write the games as a corpus")
-    ap.add_argument("--record-format", choices=("mjai", "records"), default="mjai",
-                    help="--record-logs as gzipped mjai files (default) or one records directory "
-                         "(docs/records.md)")
+    ap.add_argument("--record-format", choices=("records", "mjai"), default="records",
+                    help="--record-logs as one records directory (default since 0.21.0; docs/records.md), "
+                         "or as gzipped mjai files")
+    ap.add_argument("--no-record-compress", action="store_true",
+                    help="write the records' arrays as .npy files (to memory-map) instead of one arrays.npz")
     ap.add_argument("--out", default=None, help="append the result to this jsonl")
     ap.add_argument("--save-scores", default=None,
                     help="write the raw per-game scores to this .npz, so a later "
@@ -183,6 +185,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("pass --wall-base or --wall-seed, not both")
     if args.wall_start and args.wall_seed is None:
         raise SystemExit("--wall-start needs --wall-seed")
+    if args.no_record_compress and args.record_format != "records":
+        raise SystemExit("--no-record-compress is for --record-format records")
     result = run_match(players, walls=args.walls, wall_base=args.wall_base,
                        wall_seed=args.wall_seed, wall_start=args.wall_start,
                        flight=args.flight, record_logs=args.record_logs,
@@ -191,7 +195,7 @@ def main(argv: list[str] | None = None) -> None:
                        single_kyoku=args.single_kyoku, play_stats=not args.no_stats,
                        rotate=not args.no_rotate, split_wall=not args.no_split,
                        game_rule=args.game_rule, record_format=args.record_format,
-                       karaten_in_hand=args.karaten_in_hand)
+                       karaten_in_hand=args.karaten_in_hand, record_compress=not args.no_record_compress)
     progress.close()
     print(report(result), flush=True)
 

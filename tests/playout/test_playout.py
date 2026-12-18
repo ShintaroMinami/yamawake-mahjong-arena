@@ -111,7 +111,7 @@ def games(request, tmp_path_factory):
     bot, split = request.param
     out = tmp_path_factory.mktemp(f"{bot}{int(split)}")
     a = build_agent(bot)
-    run_match([a, a, a, a], walls=2, split_wall=split, record_logs=out)
+    run_match([a, a, a, a], walls=2, split_wall=split, record_logs=out, record_format="mjai")
     return bot, split, _kyokus(out)
 
 
@@ -202,7 +202,8 @@ def test_suzume_scores_every_legal_action_and_its_best_is_the_choice(games):
 @pytest.fixture(scope="module")
 def kyoku(tmp_path_factory):
     out = tmp_path_factory.mktemp("one")
-    run_match(lineup(build_agent("suzume"), build_agent("rulebot"), "2v2"), walls=1, record_logs=out)
+    run_match(lineup(build_agent("suzume"), build_agent("rulebot"), "2v2"), walls=1, record_logs=out,
+              record_format="mjai")
     return max(_kyokus(out), key=len)
 
 

@@ -5,14 +5,19 @@ tiles, the wins and the draws sit in typed tables in event order; per-game and p
 counts give every offset by a cumulative sum, so two directories concatenate array by array.
 The mjai events come back exactly as yamawake's engine writes them.
 
+The arrays sit in one deflated `arrays.npz` (the default) or, uncompressed, one `<name>.npy`
+each (memory-mapped when read); `Records` reads both.
+
     w = RecordWriter()
     w.add_game(events, scores=final)            # mjai dicts, start_game .. end_game
-    w.save("out/")
+    w.save("out/")                              # compress=False: *.npy
     r = Records("out/")
     r.lines(0) == engine_lines                  # sorted keys, (",", ":") separators
     op = r["events"][:, 0] >> 4                 # every event of the corpus at once
 
     python -m yamawake.records convert SRC_DIR OUT_DIR     # *.json.gz mjai logs -> records
+    python -m yamawake.records unpack SRC OUT              # arrays.npz -> *.npy (mmap)
+    python -m yamawake.records pack SRC OUT                # *.npy -> arrays.npz
 """
 
 from __future__ import annotations
@@ -20,14 +25,18 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import shutil
 import time
+import zipfile
 from array import array
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import numpy as np
+from numpy.lib import format as npy_format
 
 FORMAT, VERSION = "yamawake-records", 1
+NPZ = "arrays.npz"                      # the compressed layout's one file of arrays
 OPS = ("tsumo", "dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "reach", "reach_accepted", "dora",
        "hora", "ryukyoku")
 OP = {name: i for i, name in enumerate(OPS)}
@@ -219,26 +228,55 @@ class RecordWriter:
                                           else values)
         return out
 
-    def save(self, out_dir: str | Path, meta: dict | None = None) -> Path:
+    def save(self, out_dir: str | Path, meta: dict | None = None, compress: bool = True) -> Path:
         """Write the records to `out_dir`, a new or empty directory.
+
+        Args:
+            out_dir: The directory.
+            meta: More keys for meta.json (e.g. `source`).
+            compress: The arrays in one deflated `arrays.npz` (meta.json `"compressed": true`); False
+                writes one `<name>.npy` each, which `Records` memory-maps.
 
         Raises:
             FileExistsError: `out_dir` holds files (a stale array would be read as part of the records).
         """
-        out = Path(out_dir)
-        if out.exists() and any(out.iterdir()):
-            raise FileExistsError(f"{out} is not empty")
-        out.mkdir(parents=True, exist_ok=True)
+        out = _new_dir(out_dir)
         arrays = self.arrays()
-        for name, a in arrays.items():
-            np.save(out / f"{name}.npy", np.ascontiguousarray(a).astype(a.dtype.newbyteorder("<")))
+        _save_arrays(out, arrays, compress)
         players = sorted(self.players, key=self.players.get)
         (out / "players.json").write_text(json.dumps(players, ensure_ascii=False))
         info = {"format": FORMAT, "version": VERSION, "games": len(self), "kyokus": len(arrays["kyoku_n_events"]),
                 "events": len(arrays["events"]), "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                **(meta or {})}
-        (out / "meta.json").write_text(json.dumps(info, indent=1, ensure_ascii=False) + "\n")
+                **(meta or {}), "compressed": compress}
+        _write_meta(out, info)
         return out
+
+
+def _new_dir(path: str | Path) -> Path:
+    """`path` as a new or empty directory.
+
+    Raises:
+        FileExistsError: It holds files (a stale array would be read as part of the records).
+    """
+    out = Path(path)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"{out} is not empty")
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _save_arrays(out: Path, arrays: Mapping[str, np.ndarray], compress: bool) -> None:
+    """The arrays, little-endian, as one `arrays.npz` (deflated) or one `<name>.npy` each."""
+    le = {name: np.ascontiguousarray(a, dtype=a.dtype.newbyteorder("<")) for name, a in arrays.items()}
+    if compress:
+        np.savez_compressed(out / NPZ, **le)
+    else:
+        for name, a in le.items():
+            np.save(out / f"{name}.npy", a)
+
+
+def _write_meta(out: Path, meta: dict) -> None:
+    (out / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False) + "\n")
 
 
 def _check_keys(e: dict) -> None:
@@ -330,8 +368,46 @@ def _encode_win(e: dict, aux: int) -> tuple:
             bytes(tile_byte(p) for p in ura) + bytes([NO_TILE] * (MAX_URA - len(ura))))
 
 
+class _Deflated(Mapping):
+    """The arrays of an `arrays.npz` by name, each decompressed on its first access and kept (read-only).
+
+    The file is opened per load, not held open, so a forked worker reads it on its own.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path, self._loaded = path, {}
+        self.shapes: dict[str, tuple[int, ...]] = {}          # from the .npy headers alone
+        with zipfile.ZipFile(path) as z:
+            for member in z.namelist():
+                with z.open(member) as f:
+                    v = npy_format.read_magic(f)
+                    head = npy_format.read_array_header_1_0 if v == (1, 0) else npy_format.read_array_header_2_0
+                    self.shapes[member.removesuffix(".npy")] = head(f)[0]
+
+    def __getitem__(self, name: str) -> np.ndarray:
+        a = self._loaded.get(name)
+        if a is None:
+            if name not in self.shapes:
+                raise KeyError(name)
+            with np.load(self.path) as z:
+                a = z[name]
+            a.flags.writeable = False                        # as the memory-mapped layout's
+            self._loaded[name] = a
+        return a
+
+    def __contains__(self, name: object) -> bool:
+        return name in self.shapes
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.shapes)
+
+    def __len__(self) -> int:
+        return len(self.shapes)
+
+
 class Records:
-    """A records directory, memory-mapped.
+    """A records directory: its arrays memory-mapped (`*.npy`) or, compressed (`arrays.npz`), each
+    decompressed on its first access.
 
     `r[name]` is an array (e.g. `r["events"]`); `game_kyoku_start`, `kyoku_event_start`,
     `kyoku_meld_start`, `kyoku_win_start` and `kyoku_draw_start` (each one longer than its
@@ -344,7 +420,13 @@ class Records:
         if self.meta.get("format") != FORMAT or self.meta.get("version") != VERSION:
             raise ValueError(f"{self.path}: not {FORMAT} version {VERSION}")
         self.players = json.loads((self.path / "players.json").read_text())
-        self.a = {p.stem: np.load(p, mmap_mode="r") for p in sorted(self.path.glob("*.npy"))}
+        self.compressed = bool(self.meta.get("compressed"))
+        npys, has_npz = sorted(self.path.glob("*.npy")), (self.path / NPZ).is_file()
+        if (has_npz, bool(npys)) != (self.compressed, not self.compressed):     # one layout, the meta's
+            raise ValueError(f"{self.path}: meta.json has compressed={self.compressed}, but the directory holds "
+                             f"{NPZ if has_npz else 'no ' + NPZ} and {len(npys)} .npy files")
+        self.a: Mapping[str, np.ndarray] = (_Deflated(self.path / NPZ) if self.compressed else
+                                            {p.stem: np.load(p, mmap_mode="r") for p in npys})
         a = self.a
 
         def starts(counts) -> np.ndarray:
@@ -352,16 +434,19 @@ class Records:
             np.cumsum(counts, out=out[1:])
             return out
 
+        def rows(name: str) -> int:             # compressed, from the array's header: nothing decompressed
+            return a.shapes[name][0] if self.compressed else len(a[name])
+
         self.game_kyoku_start = starts(a["game_n_kyoku"])
         self.kyoku_event_start = starts(a["kyoku_n_events"])
         self.kyoku_meld_start = starts(a["kyoku_n_meld_tiles"])
         self.kyoku_win_start = starts(a["kyoku_n_wins"])
         self.kyoku_draw_start = starts(np.asarray(a["kyoku_n_wins"]) == 0)
-        for name, n, total in (("kyoku", self.game_kyoku_start[-1], len(a["kyoku_info"])),
-                               ("event", self.kyoku_event_start[-1], len(a["events"])),
-                               ("meld tile", self.kyoku_meld_start[-1], len(a["meld_tiles"])),
-                               ("win", self.kyoku_win_start[-1], len(a["win_deltas"])),
-                               ("draw", self.kyoku_draw_start[-1], len(a["draw_deltas"]))):
+        for name, n, total in (("kyoku", self.game_kyoku_start[-1], rows("kyoku_info")),
+                               ("event", self.kyoku_event_start[-1], rows("events")),
+                               ("meld tile", self.kyoku_meld_start[-1], rows("meld_tiles")),
+                               ("win", self.kyoku_win_start[-1], rows("win_deltas")),
+                               ("draw", self.kyoku_draw_start[-1], rows("draw_deltas"))):
             if n != total:
                 raise ValueError(f"{self.path}: the counts sum to {n} {name}s, the table holds {total}")
 
@@ -493,11 +578,12 @@ def read_games(path: str | Path) -> Iterator[tuple[str, list[dict]]]:
         yield f.name.split(".")[0], _read_mjai(f)
 
 
-def convert(src: str | Path, out: str | Path, pattern: str = "*.json.gz") -> dict:
+def convert(src: str | Path, out: str | Path, pattern: str = "*.json.gz", compress: bool = True) -> dict:
     """Write the mjai logs `src/**/pattern` (sorted by path) as one records directory.
 
     Each game's id (the file name without its suffixes) goes to `game_id`; its final scores are
     `final_scores` of its log. Logs that do not fit the format are skipped and listed in the meta.
+    `compress` as `RecordWriter.save`.
     """
     src = Path(src)
     w, skipped = RecordWriter(), {}
@@ -509,8 +595,26 @@ def convert(src: str | Path, out: str | Path, pattern: str = "*.json.gz") -> dic
         except (ValueError, KeyError, TypeError, EOFError, OSError) as e:     # JSONDecodeError is a ValueError
             skipped[str(path.relative_to(src))] = f"{type(e).__name__}: {e}"
     meta = {"source": {"dir": str(src), "pattern": pattern, "logs": len(paths), "skipped": skipped}}
-    w.save(out, meta)
+    w.save(out, meta, compress)
     return {"games": len(w), "skipped": len(skipped)}
+
+
+def repack(src: str | Path, out: str | Path, compress: bool = True) -> Path:
+    """Copy the records directory `src` to `out` (new or empty) with its arrays in the other layout:
+    `compress` one `arrays.npz`, else one `<name>.npy` each (to memory-map). The arrays are the same;
+    meta.json changes only its `compressed`, and the other files (e.g. `suzume_traces.json`) are copied.
+
+    Raises:
+        FileExistsError: `out` holds files.
+    """
+    r = Records(src)
+    out = _new_dir(out)
+    _save_arrays(out, r.a, compress)
+    for p in sorted(r.path.iterdir()):
+        if p.is_file() and p.name not in ("meta.json", NPZ) and p.suffix != ".npy":
+            shutil.copy2(p, out / p.name)
+    _write_meta(out, {**r.meta, "compressed": compress})
+    return out
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -520,8 +624,16 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("src")
     c.add_argument("out")
     c.add_argument("--pattern", default="*.json.gz")
+    c.add_argument("--no-compress", action="store_true", help="the arrays as *.npy files, not one arrays.npz")
+    for cmd, what in (("pack", "*.npy -> one arrays.npz"), ("unpack", "arrays.npz -> *.npy, to memory-map")):
+        p = sub.add_parser(cmd, help=f"a records directory to a new one, its arrays {what}")
+        p.add_argument("src")
+        p.add_argument("out")
     args = ap.parse_args(argv)
-    print(convert(args.src, args.out, args.pattern))
+    if args.cmd == "convert":
+        print(convert(args.src, args.out, args.pattern, compress=not args.no_compress))
+    else:
+        print(repack(args.src, args.out, compress=args.cmd == "pack"))
 
 
 if __name__ == "__main__":
