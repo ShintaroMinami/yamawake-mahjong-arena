@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-from yamawake.agents import LANE_SUZUME
+from yamawake.agents import LANE_SUZUME, describe_of
 from yamawake.driver import HANCHAN, SINGLE_KYOKU, play_games
 from yamawake.playstats import play_counts, ratio
 from yamawake.rules import DEFAULT_RULE, rule_label
@@ -600,7 +600,7 @@ def run_match(players: list, walls: int | None = None,
         pt = pts[rows, seat].reshape(walls, rotations).mean(1)
         se = float(rank.std(ddof=1) / np.sqrt(walls)) if walls > 1 else 0.0
         se_pt = float(pt.std(ddof=1) / np.sqrt(walls)) if walls > 1 else 0.0
-        slots.append(SlotResult(j, players[j].describe().get("name", f"slot{j}"),
+        slots.append(SlotResult(j, describe_of(players[j]).get("name", f"slot{j}"),
                                 float(rank.mean()), se, float(pt.mean()), se_pt))
 
     protocol = {**plan.protocol, "split_wall": split_wall, "game_mode": game_mode, "rule": rule_label(rule),
@@ -614,7 +614,7 @@ def run_match(players: list, walls: int | None = None,
         protocol["single_kyoku"] = True
         kyoku = _kyoku_outcomes(logs)
     result = MatchResult(slots, len(scores), protocol,
-                         [s.describe() for s in players], scores, seat_of_slot,
+                         [describe_of(s) for s in players], scores, seat_of_slot,
                          seconds, rule, kyoku,
                          {**{k: np.concatenate([c[k] for c in counts]) for k in counts[0]},
                           **dict(zip(A1_OPTION_KEYS, np.array(options, dtype=np.int64).transpose(2, 0, 1)))}
@@ -671,7 +671,7 @@ def _kyoku_outcomes(logs: list[list[str]]) -> dict[str, np.ndarray]:
 
 def _seat_names(players: list, seat_of_slot: np.ndarray) -> list[list[str]]:
     """Per game, the players' names by seat."""
-    names = [s.describe().get("name", f"slot{j}") for j, s in enumerate(players)]
+    names = [describe_of(s).get("name", f"slot{j}") for j, s in enumerate(players)]
     out = []
     for row in seat_of_slot:
         by_seat = [""] * 4

@@ -120,13 +120,13 @@ suzume returns it with `a1` as `rule`; rulebot, with `debug=True`, attaches the 
 
 ## 4. Your own player
 
-A player is any object that has the following.
+A player is any object that has `act_batch`; everything else is optional.
 
 | Attribute | Contents |
 |---|---|
-| `lane = "observation"` | must be this value. It tells the arena to pass observations to `act_batch` and let it choose the moves (the built-in rulebot and suzume decide inside Rust and use a different value) |
 | `act_batch(decisions)` | takes a list of decisions and returns one legal action for each, as a list in the same order. The decisions of every game waiting on that player's turn arrive in one call, so a model can batch its inference |
-| `describe()` | the name shown in the results and game logs (`{"kind": ..., "name": ...}`) |
+| `describe()` (optional) | the name shown in the results and game logs (`{"kind": ..., "name": ...}`); without it, the class name (since 0.21.1; required before) |
+| `lane` (optional) | how the arena hands the player its decisions. Without it, `"observation"`: the arena passes observations to `act_batch` and lets it choose the moves. The built-in rulebot and suzume decide inside Rust and have other values |
 | `reducer_factory` (optional) | creates an object that folds the events of each kyoku. It is rebuilt at the start of each kyoku, and `.apply(event)` is called for each event. Readable as `Decision.reducer` |
 | `annotate(decision)` (optional) | returns a dict for each decision. It goes into `Decision.extra` |
 
@@ -152,8 +152,6 @@ from yamawake import RulebotAgent, lineup, run_match
 
 
 class MyModelAgent:
-    lane = "observation"
-
     def __init__(self, model):
         self.model = model                                   # your trained model
 
@@ -202,7 +200,6 @@ class SafeFirstAgent:
     """Win when possible; against riichi, discard a tile every riichi seat has
     discarded (genbutsu); otherwise discard the drawn tile. Never calls."""
 
-    lane = "observation"
     reducer_factory = RiichiTracker          # d.reducer
 
     def annotate(self, d):                   # d.extra

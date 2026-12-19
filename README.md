@@ -213,18 +213,17 @@ Python からの利用は以下のように行います。
 
 ## 自作のプレイヤーとの対局
 
-プレイヤーは、`lane = "observation"`、`act_batch(decisions)`、`describe()` を持つ任意のオブジェクトとし、以下のように実装します。
+プレイヤーは、`act_batch(decisions)` を持つ任意のオブジェクトとし、以下のように実装します。
 - `act_batch` では、そのプレイヤーの手番を待つ全ての対局の判断`decisions`をリストとして受ける。(リストとして渡されるのでモデルはまとめて推論できます)
 - `decisions` の各判断 `d` は、観測 `d.obs`（`riichienv.Observation`。合法手・手牌・河・点数など含む）と、その局の mjai 形式のイベント `d.kyoku_events` などを持つ。
 - 判断ごとに合法手から 1 つを選んで、`actions`としてリストを返す。
+- 結果と牌譜にはクラス名が載る。別の名前にするには `describe()` で `{"kind": ..., "name": ...}` を返す。
 
 ```python
     import riichienv as rv
     from yamawake import RulebotAgent, lineup, run_match
 
     class MyAgent:
-        lane = "observation"
-
         def act_batch(self, decisions):
             actions = []
             for d in decisions:
@@ -233,9 +232,6 @@ Python からの利用は以下のように行います。
                 win = [a for a in legal if a.action_type in (rv.ActionType.TSUMO, rv.ActionType.RON)]
                 actions.append(win[0] if win else legal[0])
             return actions
-
-        def describe(self):
-            return {"kind": "mine", "name": "my-agent"}
 
     r = run_match(lineup(MyAgent(), RulebotAgent(), "2v2"), walls=100)   # MyAgent x 2 対 rulebot x 2
     print(r.table())

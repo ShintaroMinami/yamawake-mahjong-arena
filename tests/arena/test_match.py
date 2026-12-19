@@ -263,3 +263,17 @@ def test_karaten_in_hand_is_off_by_default_and_recorded_when_on(one_vs_three):
     rb = RulebotAgent()
     m = run_match([rb, rb, rb, rb], walls=1, karaten_in_hand=True)
     assert m.protocol["karaten_in_hand"] is True and m.games == 4
+
+
+def test_a_player_needs_only_act_batch(tmp_path):
+    """Without `lane` a player is on the observation lane; without
+    `describe()` the result and the records name it by its class."""
+
+    class Minimal:
+        def act_batch(self, decisions):
+            return [d.obs.legal_actions()[0] for d in decisions]
+
+    r = run_match(lineup(Minimal(), TsumogiriAgent(), "2v2"), walls=2, single_kyoku=True,
+                  record_logs=tmp_path)
+    assert [s.name for s in r.slots] == ["Minimal", "tsumogiri"] * 2 and r.games == 4
+    assert r.agents[0] == {"kind": "Minimal", "name": "Minimal"}

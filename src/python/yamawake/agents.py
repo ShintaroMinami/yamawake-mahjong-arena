@@ -78,7 +78,12 @@ def play_limit(key: str, value: Any) -> bool:
 
 @runtime_checkable
 class ArenaAgent(Protocol):
-    """The player protocol. `lane` picks how the arena feeds it."""
+    """The player protocol. `lane` picks how the arena feeds it.
+
+    A player of one's own needs only `act_batch`: without `lane` it is on the
+    observation lane, and without `describe()` it is named by its class
+    (`describe_of`).
+    """
 
     lane: str
 
@@ -87,6 +92,16 @@ class ArenaAgent(Protocol):
 
     def describe(self) -> dict:
         """Who this is, for the result and the recorded log's names."""
+
+
+def describe_of(agent) -> dict:
+    """`agent.describe()`, or `{"kind": <class name>, "name": <class name>}`
+    for an agent without it."""
+    describe = getattr(agent, "describe", None)
+    if describe is None:
+        name = type(agent).__name__
+        return {"kind": name, "name": name}
+    return describe()
 
 
 class TsumogiriAgent:

@@ -120,13 +120,13 @@ suzume は `rule` に `a1` を、rulebot は `debug=True` で判断の材料を�
 
 ## 4. 自作のプレイヤー
 
-プレイヤーは、次のものを持つ任意のオブジェクトです。
+プレイヤーは、`act_batch` を持つ任意のオブジェクトです。ほかは任意です。
 
 | 属性 | 中身 |
 |---|---|
-| `lane = "observation"` | 必ずこの値にする。arena が観測を `act_batch` に渡して手を選ばせる、という指定（内蔵の rulebot・suzume は Rust の中で判断するので別の値） |
 | `act_batch(decisions)` | 判断のリストを受け、合法手を 1 つずつ、同じ順のリストで返す。そのプレイヤーの手番を待つ全ての対局の判断が 1 回で届くので、モデルはまとめて推論できる |
-| `describe()` | 結果と牌譜に載せる名前（`{"kind": ..., "name": ...}`） |
+| `describe()`（任意） | 結果と牌譜に載せる名前（`{"kind": ..., "name": ...}`）。無ければクラス名（0.21.1 から。それまでは必須） |
+| `lane`（任意） | arena がプレイヤーに判断をどう渡すか。無ければ `"observation"`（観測を `act_batch` に渡して手を選ばせる）。内蔵の rulebot・suzume は Rust の中で判断するので別の値を持つ |
 | `reducer_factory`（任意） | 局ごとにイベントを畳み込むオブジェクトを作る。局の始めに作り直し、イベントごとに `.apply(event)` を呼ぶ。`Decision.reducer` で読める |
 | `annotate(decision)`（任意） | 判断ごとに dict を返す。`Decision.extra` に入る |
 
@@ -152,8 +152,6 @@ from yamawake import RulebotAgent, lineup, run_match
 
 
 class MyModelAgent:
-    lane = "observation"
-
     def __init__(self, model):
         self.model = model                                   # your trained model
 
@@ -202,7 +200,6 @@ class SafeFirstAgent:
     """Win when possible; against riichi, discard a tile every riichi seat has
     discarded (genbutsu); otherwise discard the drawn tile. Never calls."""
 
-    lane = "observation"
     reducer_factory = RiichiTracker          # d.reducer
 
     def annotate(self, d):                   # d.extra

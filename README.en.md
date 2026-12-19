@@ -271,8 +271,7 @@ run in parallel inside Rust.
 
 ## Playing your own agent
 
-An agent is any object with `lane = "observation"`, `act_batch(decisions)` and
-`describe()`, implemented as follows.
+An agent is any object with `act_batch(decisions)`, implemented as follows.
 - `act_batch` receives `decisions`, the decisions of every game waiting on
   that agent, as a list (so a model can batch its inference).
 - Each decision `d` in `decisions` carries the observation `d.obs` (a
@@ -285,8 +284,6 @@ An agent is any object with `lane = "observation"`, `act_batch(decisions)` and
     from yamawake import RulebotAgent, lineup, run_match
 
     class MyAgent:
-        lane = "observation"
-
         def act_batch(self, decisions):
             actions = []
             for d in decisions:
@@ -295,9 +292,6 @@ An agent is any object with `lane = "observation"`, `act_batch(decisions)` and
                 win = [a for a in legal if a.action_type in (rv.ActionType.TSUMO, rv.ActionType.RON)]
                 actions.append(win[0] if win else legal[0])
             return actions
-
-        def describe(self):
-            return {"kind": "mine", "name": "my-agent"}
 
     r = run_match(lineup(MyAgent(), RulebotAgent(), "2v2"), walls=100)   # MyAgent x 2 vs rulebot x 2
     print(r.table())
