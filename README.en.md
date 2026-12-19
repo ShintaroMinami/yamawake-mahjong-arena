@@ -86,16 +86,17 @@ Sources of the models compared:
 
 ## Install
 
-### From PyPI (no Rust toolchain needed)
+### From a release wheel (no Rust toolchain needed)
 
+Each [release](https://github.com/ShintaroMinami/yamawake-mahjong-arena/releases)
+carries wheels for Linux x86_64/aarch64 (manylinux2014) and macOS arm64,
+CPython 3.11-3.13.
+The Rust core is precompiled in the wheel.
+`riichienv` and `numpy` come from PyPI.
 ``` bash
-    pip install yamawake
+    gh release download -R ShintaroMinami/yamawake-mahjong-arena -p '*.whl' -D wheels
+    pip install --find-links wheels yamawake
 ```
-There are wheels for Linux x86_64/aarch64 (manylinux2014) and macOS arm64,
-CPython 3.11-3.13, with the Rust core precompiled (since 0.21.1).
-Elsewhere pip builds it from source, given a Rust toolchain.
-The same wheels are on each
-[release](https://github.com/ShintaroMinami/yamawake-mahjong-arena/releases).
 ### From source
 
 Needs Python >= 3.11, a Rust toolchain and [uv](https://docs.astral.sh/uv/).

@@ -55,14 +55,15 @@ suzume と他のモデル（未公開のRLActor-225を含む）との性能比�
 
 ## インストール
 
-### PyPI から（Rust の環境は不要）
+### リリースの wheel から（Rust の環境は不要）
 
+各 [リリース](https://github.com/ShintaroMinami/yamawake-mahjong-arena/releases) に、Linux x86_64/aarch64（manylinux2014）と macOS arm64、CPython 3.11〜3.13 の wheel があります。
+Rust の部分は wheel の中にビルド済みです。
+`riichienv` と `numpy` は PyPI から入ります。
 ``` bash
-    pip install yamawake
+    gh release download -R ShintaroMinami/yamawake-mahjong-arena -p '*.whl' -D wheels
+    pip install --find-links wheels yamawake
 ```
-Linux x86_64/aarch64（manylinux2014）と macOS arm64、CPython 3.11〜3.13 の wheel があり、Rust の部分は wheel の中にビルド済みです（0.21.1 から）。
-ほかの環境では、Rust の環境があればソースからビルドして入ります。
-同じ wheel は各 [リリース](https://github.com/ShintaroMinami/yamawake-mahjong-arena/releases) にもあります。
 ### ソースから
 
 Python 3.11 以上、Rust の環境、[uv](https://docs.astral.sh/uv/) が必要です。
